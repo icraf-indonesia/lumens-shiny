@@ -24,8 +24,7 @@ required_packages <- c(
 
 check_and_install_packages(required_packages)
 
-# --- JS untuk close window ---
-jscode <- "shinyjs.closeWindow = function() { window.close(); }"
+# --- JS untuk close window / kembali ke menu utama didefinisikan di helper.R ---
 
 # ==============================================================================
 # UI

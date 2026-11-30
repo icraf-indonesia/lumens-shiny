@@ -41,6 +41,11 @@ library(rlang)
 
 
 ```{r load function, include=FALSE, error=TRUE, warning=TRUE, message=TRUE}
+if (file.exists("helper.R")) {
+  source("helper.R")
+} else if (file.exists("../../helper.R")) {
+  source("../../helper.R")
+}
 if (file.exists("functions_ques_pre.R")){
   source("functions_ques_pre.R")
 } else {
@@ -285,7 +290,11 @@ lookup_traj <- read_csv(paste0(params$log_params$output_dir, "/PreQuES_ChangeTra
 # levels(traj_map) <- lookup_traj
 # set.names(traj_map, "Land Use/Cover Trajectory")
 
-plot_categorical_raster_mapview(traj_map, lookup_traj, paste0("Land Use-Cover Trajectory in ", time_1, "-", time_2))
+plot_interactive_raster_leaflet(
+  raster_input = traj_map,
+  cat_table = lookup_traj,
+  legend_title = paste0("Land Use-Cover Trajectory in ", time_1, "-", time_2)
+)
 ```
 
 ### Ringkasan Trajektori Perubahan Tutupan/Penggunaan Lahan Pre-QuES {.tabset}
