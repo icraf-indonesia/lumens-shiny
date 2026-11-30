@@ -27,6 +27,11 @@ knitr::opts_chunk$set(echo = TRUE)
 ```
 
 ```{r load function, include=FALSE, error=TRUE, warning=TRUE, message=TRUE}
+if (file.exists("helper.R")) {
+  source("helper.R")
+} else if (file.exists("../../helper.R")) {
+  source("../../helper.R")
+}
 if (file.exists("function_ques_c.R")){
   source("function_ques_c.R")
 } else {
@@ -240,12 +245,12 @@ map_em <- params$map_em
 terra::time(map_em) <- NULL
 html_caption_em <- "Emisi (tonne CO<sub>2</sub>-eq ha<sup>-1</sup>)"
 
-plot_continuous_raster_mapview(
-  raster_data = map_em,
+plot_interactive_raster_leaflet(
+  raster_input = map_em,
   low_color = "#FFCC66",
   high_color = "#FF0000",
-  caption = html_caption_em,
-  raster_layer = "Sebaran Emisi GRK"
+  legend_title = html_caption_em,
+  layer_name = "Sebaran Emisi GRK"
 )
 ```
 
@@ -265,12 +270,12 @@ map_sq <- params$map_sq
 terra::time(map_sq) <- NULL
 html_caption_sq <- "Sekuestrasi (tonne CO<sub>2</sub>-eq ha<sup>-1</sup>)"
 
-plot_continuous_raster_mapview(
-  raster_data = map_sq,
+plot_interactive_raster_leaflet(
+  raster_input = map_sq,
   low_color = "#FFCC66",
   high_color = "#000033",
-  caption = html_caption_sq,
-  raster_layer = "Sebaran Sekuestrasi GRK"
+  legend_title = html_caption_sq,
+  layer_name = "Sebaran Sekuestrasi GRK"
 )
 ```
 
