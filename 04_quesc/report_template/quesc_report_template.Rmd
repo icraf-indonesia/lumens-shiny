@@ -27,6 +27,11 @@ knitr::opts_chunk$set(echo = TRUE)
 ```
 
 ```{r load function, include=FALSE, error=TRUE, warning=TRUE, message=TRUE}
+if (file.exists("helper.R")) {
+  source("helper.R")
+} else if (file.exists("../../helper.R")) {
+  source("../../helper.R")
+}
 if (file.exists("function_ques_c.R")){
   source("function_ques_c.R")
 } else {
