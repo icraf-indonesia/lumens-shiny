@@ -1,5 +1,5 @@
 ---
-title: "Regional Economic Projection Report"
+title: "Laporan Proyeksi Ekonomi Regional"
 output: 
   html_document:
     toc: true
@@ -18,11 +18,11 @@ params:
   location: NA
   years: NA
   sector_names: NA
-  result_scenario: NA     # tibble hasil proyeksi skenario
-  result_bau: NA          # tibble hasil proyeksi BAU
-  recap_scenario: NA      # tibble rekap per tahun (skenario)
-  recap_bau: NA           # tibble rekap per tahun (BAU)
-  indicator_labels: NA    # named list label indikator
+  result_scenario: NA
+  result_bau: NA
+  recap_scenario: NA
+  recap_bau: NA
+  indicator_labels: NA
   linkage_compare: NA
   output_dir: NA
   file_baseline: NA       
@@ -51,12 +51,6 @@ library(DT)
 library(plotly)
 library(bslib)
 library(htmltools)
-
-if (requireNamespace("TARegEco", quietly = TRUE)) {
-  library(TARegEco)
-} else {
-  devtools::load_all(".")
-}
 
 # Ekstrak parameter
 result_scenario  <- params$result_scenario
@@ -236,14 +230,13 @@ if (is_scenario) {
 }
 
 # Mapping: kolom → label (digunakan untuk iterasi)
-ind_cols   <- c("GDP", "LABOUR", "INCOME", "INCOME_PER_CAPITA", "SURPLUS", "OUTPUT")
+ind_cols   <- c("GDP", "LABOUR", "INCOME", "INCOME_PER_CAPITA", "SURPLUS")
 ind_titles <- c(
   "GDP"                = "Proyeksi PDRB",
   "LABOUR"             = "Proyeksi Serapan Tenaga Kerja",
   "INCOME"             = "Proyeksi Pendapatan Tenaga Kerja",
   "INCOME_PER_CAPITA"  = "Proyeksi Pendapatan per Kapita",
-  "SURPLUS"            = "Proyeksi Surplus Usaha Bruto",
-  "OUTPUT"             = "Proyeksi Output Total"
+  "SURPLUS"            = "Proyeksi Surplus Usaha Bruto"
 )
 
 ind_units  <- c(
@@ -251,8 +244,7 @@ ind_units  <- c(
   "LABOUR"             = "Orang/Tahun",
   "INCOME"             = paste0(satuan_uang, "/Tahun"),
   "INCOME_PER_CAPITA"  = paste0(satuan_uang, "/Orang"),
-  "SURPLUS"            = paste0(satuan_uang, "/Tahun"),
-  "OUTPUT"             = paste0(satuan_uang, "/Tahun")
+  "SURPLUS"            = paste0(satuan_uang, "/Tahun")
 )
 
 has_a3 <- "A3" %in% active_assumptions
@@ -398,7 +390,7 @@ analysis_log_full %>%
 
 # Pendahuluan
 
-Laporan ini menyajikan hasil proyeksi ekonomi regional untuk Bukecap dengan skenario Skenario GGP. Analisis menggunakan model Supply-Constrained Mixed Input-Output (Hubacek & Sun, 2001) untuk memproyeksikan indikator makroekonomi regional pada periode 2025–2045. Untuk mengestimasi dampak ekonomi dari skenario perubahan tutupan lahan spasial terhadap PDRB regional, penelitian ini menerapkan pendekatan Land-Extended Input-Output (LEIO) yang dikombinasikan dengan Mixed Endogenous-Exogenous Input-Output Model (Miller & Blair, 2009). Kerangka kerja hubungan antara koefisien penggunaan lahan fisik dan transaksi moneter mengacu pada metode Land Requirement Coefficient yang dikembangkan oleh Hubacek & Sun (2001) dan Hubacek & Vazquez (2002).
+Laporan ini menyajikan hasil proyeksi ekonomi regional untuk `r params$location` dengan skenario Skenario GGP. Analisis menggunakan model Supply-Constrained Mixed Input-Output (Hubacek & Sun, 2001) untuk memproyeksikan indikator makroekonomi regional pada periode 2025–2045. Untuk mengestimasi dampak ekonomi dari skenario perubahan tutupan lahan spasial terhadap PDRB regional, penelitian ini menerapkan pendekatan Land-Extended Input-Output (LEIO) yang dikombinasikan dengan Mixed Endogenous-Exogenous Input-Output Model (Miller & Blair, 2009). Kerangka kerja hubungan antara koefisien penggunaan lahan fisik dan transaksi moneter mengacu pada metode Land Requirement Coefficient yang dikembangkan oleh Hubacek & Sun (2001) dan Hubacek & Vazquez (2002).
 
 Mengingat output sektor berbasis lahan dibatasi secara fisik oleh kapasitas tutupan lahannya, perubahan output sektor tersebut (ditransformasikan dari perkalian perubahan luas lahan dengan produktivitas lahan . Untuk menghindari estimasi ganda (overestimation) pada matriks Kebalikan Leontief, status output sektor lahan dijajarkan secara eksogen mengikuti formulasi Mixed I-O (Papadas & Dahl, 1999; Miller & Blair, 2009), sedangkan estimasi PDRB sektor non-lahan dihitung secara terintegrasi.
 
@@ -1112,7 +1104,7 @@ fmt_uang_penuh <- function(x) {
 }
 fmt_pct <- function(x) {
   if (is.na(x)) return("-")
-  paste0(ifelse(x > 0, "+", ""), format(round(x, 2), big.mark = ".", decimal.mark = ","), "%")
+  paste0(ifelse(x > 0, "+", ""), format(round(x, 2), big.mark = ".", decimal.mark = ",", nsmall = 2), "%")
 }
 
 pdrb_bau_fmt      <- format_uang(pdrb_bau_end)
@@ -1805,68 +1797,6 @@ if (!is_money(ind_cols[5])) {
 dt
 ```
 
-## `r ind_titles[[ind_cols[6]]]` {.tabset}
-
-### Grafik Proyeksi
-
-```{r plot-output, echo=FALSE, message=FALSE, warning=FALSE}
-build_plot(ind_cols[6], ind_titles[[ind_cols[6]]])
-```
-
-### Tabel Rekapitulasi
-
-```{r recap-output, echo=FALSE, message=FALSE, warning=FALSE}
-recap_tbl <- build_recap_table(ind_cols[6], ind_titles[[ind_cols[6]]])
-
-if (is_money(ind_cols[6])) {
-  recap_tbl <- recap_tbl |>
-    dplyr::mutate(
-      BAU = format_uang(BAU, satuan_uang)
-    )
-  if (is_scenario) {
-    recap_tbl <- recap_tbl |>
-      dplyr::mutate(
-        Intervensi = format_uang(Intervensi, satuan_uang),  # <-- Ubah Skenario jadi Intervensi
-        `Selisih (%)` = formatC(`Selisih (%)`, format = "f", digits = 2, big.mark = ",")
-      )
-  }
-}
-
-# Tentukan nama kolom untuk tampilan header
-kolom_bau <- paste0("BAU (", params$unit, ")")
-kolom_intervensi <- paste0("Intervensi (", params$unit, ")")
-
-nama_kolom <- c("Tahun", kolom_bau)
-if (is_scenario) {
-  nama_kolom <- c(nama_kolom, kolom_intervensi, "Selisih (%)")
-}
-
-dt <- DT::datatable(
-  recap_tbl,
-  rownames   = FALSE,
-  colnames   = nama_kolom, # <-- Tambahkan colnames
-  caption    = paste0(
-    "Rekapitulasi ", ind_titles[[ind_cols[6]]],
-    " (", ind_units[[ind_cols[6]]], ")",
-    if (!is_scenario) " — BAU" else ""
-  ),
-  extensions = "Buttons",
-  options    = list(
-    pageLength = 15, dom = "Bfrtip",
-    buttons    = c("copy", "excel", "csv"), scrollX = TRUE
-  )
-)
-
-if (!is_money(ind_cols[6])) {
-  dt <- dt |> DT::formatRound("BAU", digits = 2, mark = ",")
-  if (is_scenario) {
-    # <-- Ubah "Skenario" jadi "Intervensi"
-    dt <- dt |> DT::formatRound(c("Intervensi", "Selisih (%)"), digits = 2, mark = ",")
-  }
-}
-dt
-```
-
 # Analisis Sektoral {.tabset}
 
 ## PDRB per Sektor
@@ -1911,10 +1841,6 @@ DT::datatable(
   top20,
   rownames   = FALSE,
   escape     = FALSE,
-  caption    = paste0(
-    "Top 20 Sektor berdasarkan PDRB Akhir — ",
-    params$initial_year, " s.d. ", params$end_year
-  ),
   extensions = "Buttons",
   options    = list(
     pageLength = 20,
@@ -1974,10 +1900,6 @@ DT::datatable(
   top20_lab,
   rownames   = FALSE,
   escape     = FALSE,
-  caption    = paste0(
-    "Top 20 Sektor berdasarkan Serapan Tenaga Kerja ", params$end_year, " — ",
-    params$initial_year, " s.d. ", params$end_year
-  ),
   extensions = "Buttons",
   options    = list(
     pageLength = 20,
@@ -2035,10 +1957,6 @@ DT::datatable(
   top20_out,
   rownames   = FALSE,
   escape     = FALSE,
-  caption    = paste0(
-    "Top 20 Sektor berdasarkan Output Akhir — ",
-    params$initial_year, " s.d. ", params$end_year
-  ),
   extensions = "Buttons",
   options    = list(
     pageLength = 20,
@@ -2152,5 +2070,17 @@ if (has_a3 && data_ok) {
 ```
 
 # Referensi
+
+- Dewi, S., Mulia, R., Johana, F., Ekadinata, A. and van Noordwijk, M., 2023. Integrating relational and instrumental values of nature in planning land use for multiple ecosystem services (LUMENS): tools and process. Current Opinion in Environmental Sustainability, 64, p.101333.
+
+- Dewi, S., Ekadinata, A., Indiarto, D., Nugraha, A. and van Noordwijk, M., 2015. Negotiation support tools to enhance multifunctioning landscapes. Climate-smart landscapes: multifunctionality in practice. World Agroforestry Centre (ICRAF), Nairobi, Kenya, pp.243-255.
+
+- Mulia, R., Hoan, D.T., Pham, V.T., Nguyen, T.Q., Dewi, S., Ekadinata, A., Dwiputra, A., Nugraha, A., Johana, F., Nguyen, K.Q. and Nguyen, D.K.T., 2019. Green Growth Action Plan for Lam Dong Province for the Period of 2021–2030, Vision to 2050. World Agroforestry (ICRAF): Hanoi, Vietnam.
+
+- Dewi, S., Ekadinata, A., Indiarto, D., Nugraha, A. and van Noordwijk, M., 2015. Negotiation support tools to enhance multifunctioning landscapes. Climate-smart landscapes: multifunctionality in practice. World Agroforestry Centre (ICRAF), Nairobi, Kenya, pp.243-255.
+
+- Minang, P.A., van Noordwijk, M., Freeman, O.E., Mbow, C., de Leeuw, J. and Catacutan, D. eds., 2014. Climate-smart landscapes: multifunctionality in practice. ASB Partnership for The Tropical Forest margins.
+
+------------------------------------------------------------------------
 
 <font size="1"> LUMENS adalah perangkat lunak bebas dan disediakan TANPA JAMINAN APAPUN. Pengguna bertanggung jawab atas hasil yang dihasilkan. Hasil bergantung pada kualitas data input ("garbage in, garbage out") dan dapat bervariasi atau sensitif terhadap parameter yang digunakan. </font>
