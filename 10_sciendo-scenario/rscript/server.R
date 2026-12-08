@@ -1,5 +1,7 @@
-
 server <- function(input, output, session) {
+  options(shiny.maxRequestSize = 100 * 1024^2)
+  options(shiny.session.inactivity = 0)
+  
   vars <-
     c("primary",
       "success",
@@ -113,6 +115,7 @@ server <- function(input, output, session) {
     scenario_list = list(),
     
     output_dir = NULL,
+    output_file = NULL,
     f_plot = NULL,
     em_plot = NULL,
     report_file = NULL
@@ -628,6 +631,14 @@ server <- function(input, output, session) {
     updateSelectInput(session, "iteration_select_c", choices = pl)
   })
   
+  rename_uploaded_file <- function(input_file) {
+    if (is.null(input_file)) return(NULL)
+    
+    old_path <- input_file$datapath
+    new_path <- file.path(dirname(old_path), input_file$name)
+    file.rename(old_path, new_path)
+    return(new_path)
+  }
   
   ### QUES-C DATABASE IMPORT #########
   observeEvent(input$quescdb, {
@@ -695,9 +706,111 @@ server <- function(input, output, session) {
       return()
     }
     
+    withProgress(message = 'Generating output', value = 0, {
+      start_time <- Sys.time()
+      
+      scenario_modif_list <- list()
+      for (i in c(1:length(v$scenario_list))) {
+        scenario_modif_list[[i]] <- v$scenario_list[[i]]
+        sc <- v$scenario_list[[i]]$abacus_scenario$scenario
+        f <- paste0(v$output_dir, "/baseline_tpm_scenario_", i, ".csv")
+        write.csv(sc$baseline_tpm, f, row.names = F, na = "")
+        
+        scenario_tpm <- sc$baseline_tpm
+        scenario_modif <- sc$tpm
+        
+        iter <- scenario_modif %>% distinct(iteration) %>% unlist() %>% as.vector()
+        period <- scenario_modif %>% distinct(period) %>% unlist() %>% as.vector()
+        for(j in 1:length(iter)){
+          selected_ratio <- scenario_modif %>% 
+            dplyr::filter(iteration == iter[j]) %>%
+            dplyr::select(zone_id, lc1_id, lc2_id, r)
+          
+          updated_tpm <- scenario_tpm %>% 
+            left_join(selected_ratio, by = c('zone_id', 'lc1_id', 'lc2_id')) %>%
+            mutate(r = ifelse(!is.na(r.y), r.y, r.x)) %>%
+            dplyr::select(-r.x, -r.y)
+          
+          tm_path <- paste0(v$output_dir, '/tpm_scen', i, '_iter', j, "_", period[j])
+          dir.create(tm_path, recursive = TRUE, showWarnings = FALSE)
+          
+          scenario_modif_list[[i]][[paste0('updated_tpm_', j)]] <- updated_tpm
+          scenario_modif_list[[i]][[paste0('updated_tpm_', j, '_path')]] <- tm_path
+          
+          zone <- updated_tpm %>% distinct(zone_id) %>% unlist() %>% as.vector()
+          n_zone <- length(zone)
+          for(k in 1:n_zone) {
+            incProgress(0.1 + (k / n_zone), detail = paste("Update tpm", i))
+            df_fin <- updated_tpm %>% 
+              dplyr::filter(zone_id == zone[k]) %>%
+              dplyr::select(-zone_id) %>%
+              dplyr::filter(lc1_id != lc2_id) %>%
+              dplyr::rename(
+                'From*' = 1,
+                'To*' = 2,
+                Rate = 3,
+              ) %>% mutate(X = NA)
+            
+            tm_file <- paste0(tm_path, '/single_step', sprintf("%06d", zone[k]), '.csv')
+            write.csv(df_fin, tm_file, row.names = F, na = "")
+            
+            tm_text <- readLines(tm_file)
+            tm_text[1] <- "From*,To*,Rate,"
+            writeLines(tm_text, con=tm_file)
+          }
+        }
+      }
+      
+      end_time <- Sys.time()
+      
+      quescdb_path <- rename_uploaded_file(input$quescdb)
+      out <- list(
+        start_time = as.character(format(start_time, "%Y-%m-%d %H:%M:%S")),
+        end_time = as.character(format(end_time, "%Y-%m-%d %H:%M:%S")),
+        inputs = list(
+          scenario_modif_list = scenario_modif_list,
+          output_dir = v$output_dir,
+          quescdb_path = quescdb_path,
+          quescdb = v$quescdb
+        )
+      )
+      
+      incProgress(0.9, detail = paste("Preparing report"))
+      v$output_file <- generate_sciendo_scen_report(out, v$output_dir)
+      shinyjs::show("open_report")
+      shinyjs::show("open_output_folder")
+    })
     
   })
+
+  output$print_output_dir <- renderPrint({
+    if(!is.null(v$output_dir)) {
+      cat(paste(v$output_dir))
+    } else {
+      cat("No output directory selected")
+    }
+  })
+    
+  observeEvent(input$open_report, {
+    report_path <- paste0(v$output_dir, "/", v$output_file)
+    if (file.exists(report_path)) {
+      showNotification("Opening report...", type = "message")
+      utils::browseURL(report_path)
+    } else {
+      showNotification("Report file not found.", type = "error")
+    }
+  })
   
+  # Open output folder
+  observeEvent(input$open_output_folder, {
+    if (!is.null(v$output_dir)) {
+      if (.Platform$OS.type == "windows") {
+        shell.exec(v$output_dir)
+      } else {
+        system2("open", v$output_dir)
+      }
+    }
+  })
   
   ### PROJECTION ######################
   
@@ -729,6 +842,7 @@ server <- function(input, output, session) {
   observeEvent(input$edit_scenario_baseline, {
     v$abacus_baseline <- input$edit_scenario_baseline
     v$n_iteration <- v$abacus_baseline$iteration
+    v$abacus_data$project$n_iteration <- v$n_iteration
     final_area$bl_lc_df <-
       get_lc_area_total(v$abacus_baseline$projection$lc_sum_area)
     
@@ -1833,6 +1947,7 @@ server <- function(input, output, session) {
   })
   
   volumes <- c(
+    Home = fs::path_home(), "R Installation" = R.home(), 
     getVolumes()()
   )
   
@@ -1840,7 +1955,6 @@ server <- function(input, output, session) {
     input, 
     'output_dir',
     roots = volumes,
-    allowDirCreate = F,
     session = session
   )
   
@@ -1850,24 +1964,7 @@ server <- function(input, output, session) {
     }
   })
   
-  # generate report
-  report_content <- reactive({
-    params <- list(
-      final_plot = v$f_plot,
-      emission_plot = v$em_plot 
-    )
-    output_file <- paste0("scen_builder_report_", Sys.Date(), ".html")
-    output_dir <- paste0(Sys.getenv("USERPROFILE"), "\\Download")
-    v$report_file <- paste(output_dir, output_file, sep = "\\")
-    
-    render(
-      "../report_template/scen_builder_report_template.Rmd",
-      output_file = output_file,
-      output_dir = output_dir,
-      params = params
-    )
-  })
-  
+  # open report
   observeEvent(input$openReport, {
     report_path <- paste0(v$report_file, "/scen_builder_report_", Sys.Date(), ".html")
     if (file.exists(report_path)) {
@@ -1883,9 +1980,21 @@ server <- function(input, output, session) {
   })
   
   observeEvent(input$returnButton, {
-    js$closeWindow()
-    message("Return to main menu!")
-    # shinyjs::delay(1000, stopApp())
+    shinyalert(
+      title = "Confirmation",
+      text =  "Do you want to return to main menu?",
+      showCancelButton = TRUE,
+      size = "xs",
+      type = "warning",
+      inputId = "alert"
+    )
   })
   
+  observeEvent(input$alert, {
+    if(input$alert) {
+      js$closeWindow()
+      message("Return to main menu!")  
+      shinyjs::delay(1000, stopApp())
+    }
+  })
 }

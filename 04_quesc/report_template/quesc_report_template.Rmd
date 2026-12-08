@@ -27,7 +27,16 @@ knitr::opts_chunk$set(echo = TRUE)
 ```
 
 ```{r load function, include=FALSE, error=TRUE, warning=TRUE, message=TRUE}
-source("../rscript/function_ques_c.R")
+if (file.exists("helper.R")) {
+  source("helper.R")
+} else if (file.exists("../../helper.R")) {
+  source("../../helper.R")
+}
+if (file.exists("function_ques_c.R")){
+  source("function_ques_c.R")
+} else {
+  source("04_quesc/rscript/function_ques_c.R")
+}
 ```
 
 ```{r load_library, include=FALSE}
@@ -40,7 +49,9 @@ install_load(
   "rasterVis",
   "DT",
   "kableExtra",
-  "htmltools"
+  "tidyterra",
+  "htmltools",
+  "plotly"
 )
 if (!("LUMENSR" %in% rownames(installed.packages()))) {
   install_github("icraf-indonesia/LUMENSR", force = T)
@@ -74,8 +85,9 @@ analysis_log <- tribble(
   "Session Summary",              ""
 ) %>% rbind(params$session_log)
 
-analysis_log %>% kbl(caption = "Analysis Log", escape = FALSE) %>%
-  kable_paper("hover", full_width = F )
+analysis_log %>%
+  kbl(caption = "Analysis Log", escape = FALSE) %>%
+  kable_paper("hover", full_width = F)
 ```
 
 </details>
@@ -84,25 +96,39 @@ analysis_log %>% kbl(caption = "Analysis Log", escape = FALSE) %>%
 
 ```{r input-data, echo=FALSE, message=FALSE, warning=FALSE}
 period <- as.numeric(params$p2) - as.numeric(params$p1)
-zone_sf <- params$inputs$admin_z_path %>% st_read(quiet = TRUE)
-zone <- zone_sf %>% rasterise_multipolygon(raster_res = c(100, 100), field = "IDS")
-df_pu <- data.frame(ID_PU = zone_sf[[1]], PU = zone_sf[[2]])
+df_c <- read.csv(params$inputs$c_lookup_path)
 
-zone_rst <- zone %>% raster()
-lc_t1 <- params$inputs$lc_t1_path %>% raster() %>% spatial_sync_raster(zone_rst)
-lc_t2 <- params$inputs$lc_t2_path %>% raster() %>% spatial_sync_raster(zone_rst)
-
-df_c <- read.csv(params$input$c_lookup_path)
-
-#=Load landuse for two time periods
-lc_t1 <- lc_t1 %>% rast() %>%
+# =Load landuse for two time periods
+lc_t1 <- params$inputs$lc_t1_path %>%
+  rast() %>%
   add_legend_to_categorical_raster(., lookup_table = df_c, year = as.numeric(params$p1))
-lc_t2 <- lc_t2 %>% rast() %>%
+lc_t2 <- params$inputs$lc_t2_path %>%
+  rast() %>%
   add_legend_to_categorical_raster(., lookup_table = df_c, year = as.numeric(params$p2))
-zone <- zone_rst %>% rast() %>%
-  add_legend_to_categorical_raster(., lookup_table = df_pu)
-```
 
+# Determine if the planning unit input is a shapefile or raster
+admin_z_path <- params$inputs$admin_z_path
+
+if (grepl("\\.shp$", admin_z_path, ignore.case = TRUE)) {
+  # If input is a shapefile
+  zone_sf <- sf::st_read(admin_z_path, quiet = TRUE)
+  zone_sf <- sf::st_cast(zone_sf, "MULTIPOLYGON")
+  # Use the first column as ID, second as name (adjust if needed)
+  zone_rst <- zone_sf %>%
+    rasterise_multipolygon_quesc(
+      raster_res = res(lc_t1), 
+      field = paste0(colnames(st_drop_geometry(zone_sf[1]))) 
+    ) %>% 
+    check_and_harmonise_geometry(reference_map = lc_t1)
+  
+} else if (grepl("\\.tif$", admin_z_path, ignore.case = TRUE)) {
+  # If input is a raster
+  zone_rst <- terra::rast(admin_z_path) %>%
+    check_and_harmonise_geometry(reference_map = lc_t1)
+} else {
+  stop("Unsupported planning unit file format: must be .shp or .tif")
+}
+```
 This report presents the results of an analysis based on the provided maps and lookup table.
 
 ## Summary of Emission Calculation
@@ -110,38 +136,44 @@ This report presents the results of an analysis based on the provided maps and l
 ```{r summary_emission, echo=FALSE, message=FALSE, warning=FALSE}
 s <- summary_of_emission_calculation(
   quescdb = params$ques_db,
-  zone = zone_rst, 
-  map_em = params$map_em, 
-  map_sq = params$map_sq, 
   period = list(p1 = params$p1, p2 = params$p2)
 )
-s$summary_df %>% kbl(caption = "Summary of Emission Calculation", escape = F) %>%
-  kable_paper("hover", full_width = F)
+
+datatable(s$summary_df)
 ```
 
 ## Summary of Emission Calculation by Planning Unit
 
-```{r summary_emission_by_pu_e, echo=FALSE}
-s$zone_carbon %>% kbl(caption = "Summary of Emission Calculation by Planning Unit", escape = F) %>%
-  kable_paper("hover", full_width = F)
+
+### Summary of Emissions and Sequestration by Planning Unit
+
+```{r summary_emission_by_pu_e, echo=FALSE, message=FALSE, warning=FALSE}
+datatable(s$zone_carbon)
+# s$zone_carbon %>% kbl(caption = "Summary of Emissions and Sequestration by Planning Unit", escape = F) %>%
+#   kable_paper("hover", full_width = F)
 ```
 
-```{r summary_emission_by_pu_c, echo=FALSE}
+### Carbon Stock and Net Emission Summary Across Time Periods by Planning Unit
+
+```{r summary_emission_by_pu_c, echo=FALSE, message=FALSE, warning=FALSE}
 z <- zonal_statistic_database(
   quescdb = params$ques_db,
   period = period
 )
-z$data_zone_df %>% kbl(caption = "Summary of Emission Calculation by Planning Unit", escape = F) %>%
-  kable_paper("hover", full_width = F)
+
+colnames(z$data_zone_df)[colnames(z$data_zone_df) == "Carbon Avg. (Periode 1)"] <- paste("Carbon Average (tonne-C ha\u207B\u00B9)", params$p1)
+colnames(z$data_zone_df)[colnames(z$data_zone_df) == "Carbon Avg. (Periode 2)"] <- paste("Carbon Average (tonne-C ha\u207B\u00B9)", params$p2)
+
+datatable(z$data_zone_df)
 ```
 
 # Module brief description
 
--   QUES-C describes the estimation of carbon stock for various land use types in a region using Stock Difference method, where the dynamics of carbon stock are based on the amount of carbon stock at two different points in time.
+-	QUES-C describes the estimation of carbon stock for various land use types in a region using Stock Difference method, where the dynamics of carbon stock are based on the amount of carbon stock at two different points in time.
 
--   Emission is obtained from the reduction in carbon stock in a land area due to land use changes from a land use type with high carbon stock to a land use type with low carbon stock.
+-	Emission is obtained from the reduction in carbon stock in a land area due to land use changes from a land use type with high carbon stock to a land use type with low carbon stock.
 
--   Sequestration is obtained from the increase in carbon stock in a land area due to land use changes from a land use type with low carbon stock to a land use type with high carbon stock.
+-	Sequestration is obtained from the increase in carbon stock in a land area due to land use changes from a land use type with low carbon stock to a land use type with high carbon stock.
 
 # Input data {.tabset}
 
@@ -160,195 +192,207 @@ plot_categorical_raster(lc_t2)
 ## Planning Unit
 
 ```{r Planning Unit, echo=FALSE, message=FALSE, warning=FALSE}
-plot_categorical_raster(zone)
+plot_categorical_raster(zone_rst)
 ```
 
 ## Carbon Stock Lookup Table
 
 The carbon stock being considered is time-averaged above ground carbon stock.
 
-```{r Carbon Stock Lookup Table, echo=FALSE}
-read.csv(params$inputs$c_lookup_path) %>% 
-  kbl(caption = "Carbon Stock Lookup Table", escape = FALSE) %>%
-  kable_paper("hover", full_width = F )
+
+```{r Carbon Stock Lookup Table, echo=FALSE, message=FALSE, warning=FALSE}
+datatable(
+  read.csv(params$inputs$c_lookup_path)
+)
 ```
 
 # Results
 
 ## QUES-C Database
 
-QUES-C Database containing land cover transition between T1 and T2 in each planning unit with the value of carbon stock, emission, and sequestration.
+QUES-C Database containing land cover transition between `r params$p1` and `r params$p2` in each planning unit with the value of carbon stock, emission, and sequestration.
 
 Summary statistics of the table contains `r nrow(params$ques_db)` rows and `r names(params$ques_db)` columns.
-
 
 ```{r load_quesdb, echo=FALSE, message=FALSE, warning=FALSE}
 datatable(params$ques_db)
 ```
 
+## Carbon density map in `r params$p1`
 
-## Carbon density map in `r nrow(params$p1)` (in tonne-C/ha)
-
-Carbon map illustrating the distribution and amount of carbon stored in land use/cover data at T1 (in tonne-C/ha).
+Carbon map illustrating the distribution and amount of carbon stored in land use/cover data at `r params$p1` (in tonne-C ha<sup>-1</sup>).
 
 ```{r carbon_map_t1, echo=FALSE, message=FALSE, warning=FALSE}
 y <- ceiling(minmax(params$map_c1)[2] / 100)
 y <- y * 100
 plot_quesc_results(
-  map = params$map_c1, 
-  legend = "Carbon density", 
-  low = "#FFCC66", 
-  high = "#003300", 
-  limits = c(0,y), 
-  breaks = c(0,10,20,50,100,200,300), 
-  title_size = 8, 
-  text_size = 7, 
-  height = 1.5, 
-  width = 0.375
+  map = params$map_c1,
+  legend = expression("Carbon Density (tonne-C ha"^-1*")"),
+  low = "#FFCC66",
+  high = "#003300",
+  # limits = c(0,y),
+  # breaks = c(0,10,20,50,100,200,300),
+  # title_size = 8,
+  # text_size = 7,
+  # height = 1.5,
+  # width = 0.375
 )
 ```
 
-## Carbon density map in `r nrow(params$p2)` (in tonne-C/ha)
+## Carbon density map in `r params$p2`
 
-Carbon map illustrating the distribution and amount of carbon stored in land use/cover data at T2 (in tonne-C/ha).
+Carbon map illustrating the distribution and amount of carbon stored in land use/cover data at `r params$p2` (in tonne-C ha<sup>-1</sup>).
 
-```{r carbon_map_t2, echo=FALSE}
+```{r carbon_map_t2, echo=FALSE, message=FALSE, warning=FALSE}
 plot_quesc_results(
-  map = params$map_c2, 
-  legend = "Carbon density", 
-  low = "#FFCC66", 
-  high = "#003300", 
-  limits = c(0,y), 
-  breaks = c(0,10,20,50,100,200,300), 
-  title_size = 8, 
-  text_size = 7, 
-  height = 1.5, 
-  width = 0.375
+  map = params$map_c2,
+  legend = expression("Carbon Density (tonne-C ha"^-1*")"),
+  low = "#FFCC66",
+  high = "#003300",
+  # limits = c(0,y),
+  # breaks = c(0,10,20,50,100,200,300),
+  # title_size = 8,
+  # text_size = 7,
+  # height = 1.5,
+  # width = 0.375
 )
 ```
 
 ## Emission map in `r params$p1`-`r params$p2`
 
-Emission map illustrating a decrease in carbon stock amount from land use/cover T1 to land use/cover T2 (in tonne-C/ha).
+Emission map illustrating a decrease in carbon stock amount (in tonne CO<sub>2</sub>-eq ha<sup>-1</sup>).
 
-```{r emission_map, echo=FALSE}
+```{r emission_map, echo=FALSE, message=FALSE, warning=FALSE}
 plot_quesc_results(
-  map = params$map_em, 
-  legend = "Emission (tonne CO2-eq)", 
-  low = "#FFCC66", 
+  map = params$map_em,
+  legend = expression("Emission (tonne CO"[2]*"-eq ha"^-1*")"),
+  low = "#FFCC66",
   high = "#FF0000"
 )
 ```
 
 ## Sequestration map in `r params$p1`-`r params$p2`
 
-Sequestration map illustrating an increase in carbon stock amount from land use/cover T1 to land use/cover T2 (in tonne-C/ha).
+Sequestration map illustrating an increase in carbon stock amount (in tonne CO<sub>2</sub>-eq ha<sup>-1</sup>).
 
-```{r sequestration_map, echo=FALSE}
+```{r sequestration_map, echo=FALSE, message=FALSE, warning=FALSE}
 plot_quesc_results(
-  map = params$map_sq, 
-  legend = "Sequestration (tonne CO2-eq)", 
-  low = "#FFCC66", 
+  map = params$map_sq,
+  legend = expression("Sequestration (tonne CO"[2]*"-eq ha"^-1*")"),
+  low = "#FFCC66",
   high = "#000033"
 )
 ```
 
-## Averate of Net Emission Rate
+## Average of Net Emission Rate
 
-```{r avg_net_em_rate, echo=FALSE}
+```{r avg_net_em_rate, echo=FALSE, message=FALSE, warning=FALSE}
 s$plot_zone_carbon
 ```
 
 ## Average Carbon Density in `r params$p1`
 
-```{r avg carbon density 1, echo=FALSE}
-reclassify_matrix <- as.matrix(z$data_zone[, 1]) %>% 
-    cbind(., as.matrix(z$data_zone[, 4])) %>%
-    rbind(., c(0, NA))
-z_avg_c1 <- zone %>% classify(reclassify_matrix)
+```{r avg carbon density 1, echo=FALSE, message=FALSE, warning=FALSE}
+reclassify_matrix <- as.matrix(z$data_zone[, 1]) %>%
+  cbind(., as.matrix(z$data_zone[, 4])) %>%
+  rbind(., c(0, NA))
+z_avg_c1 <- zone_rst %>% classify(reclassify_matrix)
 plot_quesc_results(
-  map = z_avg_c1, 
-  legend = "Carbon Density Level", 
-  low = "#FFCC66", 
+  map = z_avg_c1,
+  legend = expression("Carbon Density Level (tonne-C ha"^-1*")"),
+  low = "#FFCC66",
   high = "#003300"
 )
 ```
 
 ## Average Carbon Density in `r params$p2`
 
-```{r avg carbon density 2, echo=FALSE}
-reclassify_matrix <- as.matrix(z$data_zone[, 1]) %>% 
-    cbind(., as.matrix(z$data_zone[, 5])) %>%
-    rbind(., c(0, NA))
-z_avg_c2 <- zone %>% classify(reclassify_matrix)
+```{r avg carbon density 2, echo=FALSE, message=FALSE, warning=FALSE}
+reclassify_matrix <- as.matrix(z$data_zone[, 1]) %>%
+  cbind(., as.matrix(z$data_zone[, 5])) %>%
+  rbind(., c(0, NA))
+z_avg_c2 <- zone_rst %>% classify(reclassify_matrix)
 plot_quesc_results(
-  map = z_avg_c2, 
-  legend = "Carbon Density Level", 
-  low = "#FFCC66", 
+  map = z_avg_c2,
+  legend = expression("Carbon Density Level (tonne-C ha"^-1*")"),
+  low = "#FFCC66",
   high = "#003300"
 )
 ```
 
-## Average Emission Rate
+## Average Carbon Emission Rates by Planning Unit
 
-```{r avg emission rate, echo=FALSE}
-reclassify_matrix <- as.matrix(z$data_zone[, 1]) %>% 
-    cbind(., as.matrix(z$data_zone[, 6])) %>%
-    rbind(., c(0, NA))
-z_em_rate <- zone %>% classify(reclassify_matrix)
+The map below shows the average carbon emission rates (tonne CO<sub>2</sub>-eq ha<sup>-1</sup> yr<sup>-1</sup>) across planning units, representing the release of carbon from land cover changes. Darker areas indicate higher emission levels.
+
+```{r avg emission rate, echo=FALSE, message=FALSE, warning=FALSE}
+reclassify_matrix <- as.matrix(z$data_zone[, 1]) %>%
+  cbind(., as.matrix(z$data_zone[, 6])) %>%
+  rbind(., c(0, NA))
+
+z_em_rate <- zone_rst %>% classify(reclassify_matrix)
 plot_quesc_results(
-  map = z_em_rate, 
-  legend = "Emission Level", 
-  low = "#FFCC66", 
+  map = z_em_rate,
+  legend = expression("Emission Level (tonne CO"[2]*"-eq ha"^-1*" yr"^-1*")"),
+  low = "#FFCC66",
   high = "#003300"
 )
 ```
 
-## Average Sequestration Rate
+## Average Carbon Sequestration Rates by Planning Unit
 
-```{r avg sequestration rate, echo=FALSE}
-reclassify_matrix <- as.matrix(z$data_zone[, 1]) %>% 
-    cbind(., as.matrix(z$data_zone[, 7])) %>%
-    rbind(., c(0, NA))
-z_sq_rate <- zone %>% classify(reclassify_matrix)
+The map below shows the average carbon sequestration rates (tonne CO<sub>2</sub>-eq ha<sup>-1</sup> yr<sup>-1</sup>) across planning units, indicating increases in above-ground carbon stocks due to land cover changes. Darker greens represent higher sequestration levels.
+
+```{r avg sequestration rate, echo=FALSE, message=FALSE, warning=FALSE}
+reclassify_matrix <- as.matrix(z$data_zone[, 1]) %>%
+  cbind(., as.matrix(z$data_zone[, 7])) %>%
+  rbind(., c(0, NA))
+z_sq_rate <- zone_rst %>% classify(reclassify_matrix)
 plot_quesc_results(
-  map = z_sq_rate, 
-  legend = "Sequestration Level", 
-  low = "#FFCC66", 
+  map = z_sq_rate,
+  legend = expression("Sequestration Level (tonne CO"[2]*"-eq ha"^-1*" yr"^-1*")"),
+  low = "#FFCC66",
   high = "#003300"
 )
 ```
 
-## The Largest Source of Emission  {.tabset}
+## The Largest Source of Emission {.tabset}
 
 ### Plot
 
-```{r plot_largest_em, echo=FALSE}
+```{r plot_largest_em, echo=FALSE, message=FALSE, warning=FALSE}
 z$largest_emission
 ```
 
 ### Table
 
-```{r tbl_largest_em, echo=FALSE}
-z$tb_em_total_10_summary %>% kbl(caption = "The Largest Source of Emission", escape = F) %>%
-  kable_paper("hover", full_width = F)
+
+```{r tbl_largest_em, echo=FALSE, message=FALSE, warning=FALSE}
+tbl_largest_em <- z$tb_em_total_10_summary
+tbl_largest_em <- tbl_largest_em[-1]
+
+datatable(tbl_largest_em)
+# z$tb_em_total_10_summary %>% kbl(caption = "The Largest Source of Emission", escape = F) %>%
+#   kable_paper("hover", full_width = F)
 ```
 
-## The Largest Source of Sequestration  {.tabset}
+## The Largest Source of Sequestration {.tabset}
 
 ### Plot
 
-```{r plot_largest_sq, echo=FALSE}
+```{r plot_largest_sq, echo=FALSE, message=FALSE, warning=FALSE}
 z$largest_sequestration
 ```
 
 ### Table
 
-```{r tbl_largest_sq, echo=FALSE}
-z$tb_sq_total_10_summary %>% kbl(caption = "The Largest Source of Sequestration", escape = F) %>%
-  kable_paper("hover", full_width = F)
-```
+```{r tbl_largest_sq, echo=FALSE, message=FALSE, warning=FALSE}
+tbl_largest_sq <- z$tb_sq_total_10_summary
+tbl_largest_sq <- tbl_largest_sq[-1]
 
+datatable(tbl_largest_sq)
+# z$tb_sq_total_10_summary %>% kbl(caption = "The Largest Source of Sequestration", escape = F) %>%
+#   kable_paper("hover", full_width = F)
+```
 
 ------------------------------------------------------------------------
 

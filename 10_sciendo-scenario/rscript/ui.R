@@ -1,3 +1,17 @@
+inactivity <- "function idleTimer() {
+  var t; 
+
+  window.onmousemove = resetTimer; // catches mouse movements
+  window.onmousedown = resetTimer; // catches mouse movements
+  window.onclick = resetTimer;     // catches mouse clicks
+  window.onscroll = resetTimer;    // catches scrolling
+  window.onkeypress = resetTimer;  // catches keyboard actions
+
+  function resetTimer() {
+    clearTimeout(t);
+  }
+}
+idleTimer();"
 
 generate_download_link <- function(df, title) {
   p(p(tags$b(title)), apply(df, 1, function(x) {
@@ -116,14 +130,14 @@ projection_value_box <- layout_column_wrap(
   fill = FALSE,
   value_box(
     id = "box_scenario",
-    title = p("Number of modified conversion") ,
+    title = p("Number of interventions") ,
     value = textOutput("n_scenario"),
     showcase = icon("arrows-split-up-and-left"),
     theme = "success"
   ),
   value_box(
     id = "box_final_area",
-    title = p("The largest projected area") ,
+    title = p("The largest projected area of the last iteration") ,
     value = textOutput("final_area1"),
     uiOutput("box_final_area_info"),
     showcase = plotlyOutput("final_plot"),
@@ -137,7 +151,7 @@ projection_value_box <- layout_column_wrap(
   ),
   value_box(
     id = "box_emission",
-    title = "Net emission offset",
+    title = "Delta net emission",
     value = textOutput("emission_margin"),
     uiOutput("box_emission_info"),
     showcase = plotlyOutput("emission_plot"),
@@ -208,11 +222,11 @@ projection_scenario_modification <- layout_column_wrap(
         ),
         nav_panel(
           title = "Description",
-          
+
           p(tags$b("Label"), textOutput("scenario_label")),
           p(tags$b("Description"), textOutput("scenario_desc")),
           div(actionButton("edit_scenario_label_btn", "Edit"), style = "text-align:right;")
-          
+
         )
       ))
   )
@@ -250,6 +264,7 @@ download_panel <- layout_column_wrap(
 #### UI MAIN PAGE ####
 ui <-
   page_navbar(
+    tags$script(inactivity),
     id = "main_page",
     theme = bs_theme(
       primary = "#540b0e",
@@ -279,6 +294,16 @@ ui <-
             .header_item{padding:3px 10px; margin-left:5px; background-color: #9E2A2B;
               border-radius: 8px;border: 1px solid #E6E6E6; color:white}
             .accordion {--bs-accordion-border-width: 0px;}
+            .dropdown {
+              position: inherit;
+              display: inline-block;
+              top: 10px;
+              right: 270px;
+            }
+            .btn-toolbar .sF-breadcrumps {
+                float: right;
+                width: 250px;
+              }
           "
           )
         ),
@@ -291,16 +316,15 @@ ui <-
     extendShinyjs(text = jscode, functions = c("closeWindow")),
     window_title = "SCIENDO-Scenario Builder",
     title =
-      #   HTML(
-      #   "<span style='color:#E42E34; background:#540b0e; padding:2px 20px 4px 20px; border-radius:15px'>
-      #   <b>REDD<span style='color: white;'>Abacus</span>2</b></span>"
-      # )
-      span(tags$img(height = 18, src = "images/abacus2_logo_white.svg", style = "margin-right:5px"),
-           "SCIENDO", span("ScenarioBuilder", style = "color: white;", .noWS = c('before', "after") ),
-           style = "color:#E42E34; background:#540b0e; padding:2px 20px 4px 20px; border-radius:15px; font-weight:bold"),
-    
+    #   HTML(
+    #   "<span style='color:#E42E34; background:#540b0e; padding:2px 20px 4px 20px; border-radius:15px'>
+    #   <b>REDD<span style='color: white;'>Abacus</span>2</b></span>"
+    # )
+    span("SCIENDO", span("ScenarioBuilder", style = "color: white;", .noWS = c('before', "after") ),
+         style = "color:#E42E34; background:#540b0e; padding:2px 20px 4px 20px; border-radius:15px; font-weight:bold"),
+
     underline = TRUE,
-    
+
     ### IMPORT QUESC #############################
     nav_panel(
       title = "Import QUES-C Database",
@@ -313,17 +337,12 @@ ui <-
           fileInput("quescdb", "Load QUES-C Database (.csv)", accept = ".csv"),
           div(style = "display: flex; flex-direction: column; gap: 10px;",
               shinyDirButton("output_dir", "Select output directory", "Please select a directory"),
-              # actionButton("processSCIENDO", "Run", 
-              #              style = "font-size: 18px; padding: 10px 15px; background-color: #4CAF50; color: white;"),
-              hidden(
-                actionButton("openReport", "Open Report",
-                             style = "font-size: 18px; padding: 10px 15px; background-color: #008CBA; color: white;")
-              ),
+              verbatimTextOutput("print_output_dir", placeholder = TRUE),
               actionButton("returnButton", "Return to Main Menu", 
                            style = "font-size: 18px; padding: 10px 15px; background-color: #FA8072; color: white;")
           )
         ),
-        includeMarkdown("../helpfile/help.md")
+        includeMarkdown("../helpfile/sciendo_scen_quick_user_guide.md")
       ),
     ),
     
@@ -344,10 +363,20 @@ ui <-
           # style = "height:38px; width:100%; padding:5px;",
           style = "font-size: 18px; padding: 10px 15px; background-color: #4CAF50; color: white;",
           icon = icon("gear")
+        ),
+        hidden(
+          actionButton(
+            "open_report",
+            "Open Report",
+            style = "font-size: 18px; padding: 10px 15px; background-color: #008CBA; color: white;")
+        ),
+        hidden(
+          actionButton("open_output_folder", "Open Output Folder",
+                       style = "font-size: 18px; padding: 10px 15px; background-color: #008CBA; color: white;")
         )
       )
     ),
-    
+
     ### OUTPUT #############################
     # nav_panel(
     #   title = "Download",
@@ -359,9 +388,9 @@ ui <-
     nav_panel(
       title = "Help",
       icon = icon("circle-question"),
-      includeMarkdown("../helpfile/help.md")
+      includeMarkdown("../helpfile/sciendo_scen_quick_user_guide.md")
     ),
-    
+
     ### MENU #############################
     nav_spacer(),
     nav_menu(
@@ -375,5 +404,5 @@ ui <-
         div(icon("file-import"), "Import REDD-Abacus-1 data (.car)")
       ))
     )
-    
+
   )

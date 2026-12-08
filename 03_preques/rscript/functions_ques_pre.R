@@ -72,7 +72,7 @@ ques_pre <- function(lc_t1, lc_t2, admin_, cutoff_landscape = 5000, cutoff_pu = 
   
   # Calculate and tabulate land cover composition in Hectares
   lc_freq_table <- calc_lc_freq(raster_list = list(lc_t1, lc_t2)) %>%
-    abbreviate_by_column( "Jenis tutupan lahan", remove_vowels = FALSE)
+    abbreviate_by_column(names(.)[1], remove_vowels = FALSE)
   
   
   if (grepl("\\+units=m", st_crs(lc_t1)$proj4string)) {
@@ -85,12 +85,13 @@ ques_pre <- function(lc_t1, lc_t2, admin_, cutoff_landscape = 5000, cutoff_pu = 
   } else {
     cat("Frequency is shown in number of pixels isntead of hectares in the lc_freq_table")
   }
-
-  lc_composition_tbl <- lc_freq_table
+  
+  # add percentage column
+  lc_composition_tbl <- lc_freq_table 
 
   # Plot land cover composition
   lc_composition_barplot <- lc_freq_table %>% 
-    plot_lc_freq(column_lc_type = "Jenis tutupan lahan",
+    plot_lc_freq(column_lc_type = names(lc_freq_table)[1],
                  column_T1 = names(lc_freq_table)[2],
                  column_T2 = names(lc_freq_table)[3])
   
@@ -136,6 +137,7 @@ ques_pre <- function(lc_t1, lc_t2, admin_, cutoff_landscape = 5000, cutoff_pu = 
     crosstab_landscape <- summarise(grouped_df, Freq = sum(.data[["Freq"]]), .groups = "drop")
   }
   # Create Sankey diagrams at landscape level
+
   ## Sankey diagram showing all changes
   sankey_landscape <- crosstab_landscape %>%
     create_sankey(area_cutoff = cutoff_landscape, change_only = FALSE)
@@ -145,7 +147,11 @@ ques_pre <- function(lc_t1, lc_t2, admin_, cutoff_landscape = 5000, cutoff_pu = 
     create_sankey(area_cutoff = cutoff_landscape, change_only = TRUE)
   
   # Compute 10 dominant land use changes
-  luc_top_10 <- crosstab_landscape %>% calc_top_lcc(n_rows = 10)
+  luc_top_10 <- crosstab_landscape %>% 
+    mutate(
+      !!paste0("%") := round((.[[4]] / sum(.[[4]], na.rm = TRUE)) * 100, 2)
+    ) %>% 
+    calc_top_lcc(n_rows = 10)
   
   # Tabulate and plot 10 dominant land use changes
   luc_top_10_barplot <- luc_top_10 %>%
@@ -217,12 +223,12 @@ ques_pre_trajectory <- function(lc_t1_,
   crosstab_traj <- create_crosstab(land_cover = luc_trajectory_map, zone = admin_)[["crosstab_long"]]
   names(crosstab_traj)[1]<- trajectory_column_name
   
-  # Create a frequency table of the trajectory map
+  # Create a frequency table of the trajectory map and add percentage column
   table_traj_area <- luc_trajectory_map |>
     terra::freq() |>
     dplyr::group_by(value) |>
-    summarise(count=sum(count)) |>
-    rename("Trajectory" = 1, "Freq"= 2)
+    dplyr::summarise(count = sum(count), .groups = "drop") |>
+    dplyr::rename(Trajectory = value, Freq = count)
 
   # Convert pixel counts to hectares if convert_to_Ha is TRUE
   if(convert_to_Ha == TRUE) {
@@ -230,7 +236,10 @@ ques_pre_trajectory <- function(lc_t1_,
     crosstab_traj <- mutate(crosstab_traj, Ha = Freq*SpatRes)
     table_traj_area <- mutate(table_traj_area, Ha = Freq*SpatRes) %>% 
       arrange(-Ha) |>
-      tidyr::drop_na()
+      tidyr::drop_na() |>
+      dplyr::mutate(
+        `%` = round((Ha / sum(Ha, na.rm = TRUE)) * 100, 2)
+      )
   }
   
   # Create a bar plot of the trajectory data
@@ -297,6 +306,7 @@ calc_trajectory_map <-
            lookup_traj_reclass,
            lookup_trajectory_complete,
            trajectory_column_name = "trajectory") {
+    
     # Reclassify the rasters using the reclassification table
     lc_t1_reclass <-
       reclass_raster_to_categories(raster_map = lc_t1_, reclass_table = lookup_traj_reclass)
@@ -304,11 +314,12 @@ calc_trajectory_map <-
       reclass_raster_to_categories(raster_map = lc_t2_, reclass_table = lookup_traj_reclass)
     
     # Concatenate the reclassified rasters
-    concats_result <- concats(lc_t1_reclass, lc_t2_reclass)
+    concats_result <- concats(lc_t1_reclass, lc_t2_reclass) %>% terra::droplevels()
     
     # Extract the first level from the "concats_result" and convert it to a data frame.
     # Rename the columns as "ID" and "ID_traj".
-    lookup_concats <- levels(concats_result)[[1]] %>%
+    lookup_concats <- concats_result %>% 
+      cats() %>%
       data.frame() %>%
       dplyr::rename("ID" = 1, "ID_traj" = 2)
     
@@ -318,8 +329,7 @@ calc_trajectory_map <-
     
     # Perform a left join operation on "lookup_concats" and "lookup_traj" using "ID_traj" as the key.
     # Remove columns "ID" and "ID_traj" from the result.
-    lookup_traj <-
-      dplyr::left_join(lookup_concats, lookup_traj, by = "ID_traj") %>%
+    lookup_traj <- dplyr::inner_join(lookup_concats , lookup_traj, by = "ID_traj") %>%
       dplyr::select(-c("ID", "ID_traj"))
     
     # Add categorical information to "concats_result" based on the "lookup_traj".
@@ -441,7 +451,10 @@ lcc_trajectory_by_pu <- function(crosstab_tbl, pu_column, pu_name){
   # Filter the crosstab table based on planning unit and remove the planning unit column
   traj_tbl_pu <- crosstab_tbl %>%
     dplyr::filter(!!sym(pu_column) %in% pu_name) %>%
-    dplyr::select(-!!sym(pu_column))
+    dplyr::select(-!!sym(pu_column)) %>%
+    dplyr::mutate(
+      `%` = round((.[[2]] / sum(.[[2]], na.rm = TRUE)) * 100, 2)
+    )
   
   plot_traj_pu <- plot_bar_trajectory(traj_tbl_pu)
   
@@ -540,7 +553,8 @@ add_legend_to_categorical_raster <- function(raster_file, lookup_table, year = N
   lookup_table <- lookup_table[lookup_table[[1]] %in% terra::freq(raster_file)[["value"]], ]
   
   # Convert lookup_table into a data frame
-  lookup_table <- data.frame(lookup_table)
+  lookup_table <- data.frame(lookup_table) %>% 
+    dplyr::rename("ID"=1, "LC"=2)
   
   # Convert the first column to numeric if it is not already
   if (!is.numeric(first_column)) {
@@ -589,7 +603,7 @@ rasterise_multipolygon <- function(sf_object, raster_res = c(100,100), field = "
   # Error checking
   if (!inherits(sf_object, "sf")) stop("sf_object must be an sf object.")
   if (!all(sf::st_geometry_type(sf_object) == "MULTIPOLYGON")) stop("All features in sf_object must be MULTIPOLYGONs.")  # Check if sf_object has UTM projection
-  if (!grepl("\\+proj=utm", st_crs(sf_object)$proj4string)) stop("sf_object must have UTM projection system.")
+  if (!grepl("\\+units=m", st_crs(sf_object)$proj4string)) stop("sf_object must have UTM projection system.")
   if (is.null(sf::st_drop_geometry(sf_object)) || !(field %in% names(sf::st_drop_geometry(sf_object)))) stop("sf_object must contain an attribute table with at least one numeric/factor column.")
   if (!is.numeric(sf_object[[field]]) && !is.factor(sf_object[[field]])) stop("The field must be numeric or a factor.")
   
@@ -747,60 +761,45 @@ plot_lcc_freq_bar <- function(lcc_table, col_T1 = NULL, col_T2 = NULL, Freq = NU
   return(p)
 }
 
-
-
-
-
-# plot_categorical_raster -------------------------------------------------
-
-#' Plot a categorical raster map
+#' Plot a categorical raster with an optional download button
 #'
-#' This function takes a raster object as input and produces a ggplot. If the raster
-#' object includes a "color_pallete" column with hex color codes, these colors are
-#' used for the fill scale. Otherwise, the default `scale_fill_hypso_d()` fill scale
-#' from the tidyterra package is used.
+#' This function creates a categorical map from a raster object using
+#' **ggplot2** and **tidyterra**. In HTML outputs (e.g., R Markdown HTML reports),
+#' the plot is rendered as an inline image with a **Download PNG** button.
+#' In non-HTML outputs (e.g., PDF, Word), only the `ggplot` object is returned.
 #'
-#' @param raster_object A raster object.
+#' If the raster's category table contains a `color_palette` column with valid
+#' hex codes, those colors are used for plotting. Otherwise, a default palette
+#' is applied. The plot legend is automatically formatted for readability.
 #'
-#' @return A ggplot object.
-#' @importFrom tidyterra scale_fill_hypso_d
-#' @importFrom ggplot2 ggplot theme_bw labs theme scale_fill_manual element_text unit element_blank guides guide_legend
-#' @importFrom tidyterra geom_spatraster scale_fill_hypso_d
+#' @param raster_object A [`SpatRaster`][terra::SpatRaster] object containing
+#'   categorical data. Should include category labels, and optionally a
+#'   `color_palette` column in `cats(raster_object)`.
+#' @param filename A string giving the default filename (with extension) for
+#'   the downloaded PNG in HTML output. Defaults to `"raster_plot.png"`.
+#' @param dpi An integer giving the resolution (dots per inch) for the saved
+#'   PNG image in HTML output. Defaults to `300`.
+#'
+#' @return 
+#' - If the output format is **HTML**: an [htmltools::tagList] containing the 
+#'   rendered raster plot and a styled download button.
+#' - If the output format is **non-HTML** (PDF, Word, etc.): a `ggplot` object
+#'   that can be further modified or printed.
+#'
+#' @examples
+#' \dontrun{
+#' library(terra)
+#' r <- rast(matrix(sample(1:3, 100, TRUE), 10, 10))
+#' cats(r) <- data.frame(ID = 1:3, class = c("Forest", "Agriculture", "Urban"))
+#'
+#' # Returns ggplot in non-HTML output
+#' plot_categorical_raster(r)
+#'
+#' # In HTML output, adds download button
+#' plot_categorical_raster(r, filename = "landcover_map.png", dpi = 200)
+#' }
+#'
 #' @export
-plot_categorical_raster <- function(raster_object) {
-  # Check if raster_object has a color_pallete column and it contains hex color codes
-  if ("color_palette" %in% names(cats(raster_object)[[1]]) && all(grepl("^#[0-9A-Fa-f]{6}$", cats(raster_object)$color_pallete))) {
-    fill_scale <- scale_fill_manual(values = cats(raster_object)[[1]]$color_palette, na.value = "white")
-  } else {
-    fill_scale <- scale_fill_manual(values = c("#4E79A7", "#F28E2B", "#E15759", "#76B7B2", "#59A14F", "#EDC948", "#B07AA1", "#FF9DA7", "#9C755F","#BAB0AC"), na.value = "white")
-  }
-  if(!is.na(time(raster_object))) {
-    plot_title <- time(raster_object)
-  } else {
-    plot_title <- names(raster_object)
-  }
-  # Generate the plot
-  plot_lc <- ggplot() +
-    geom_spatraster(data = raster_object) +
-    fill_scale +
-    theme_bw() +
-    labs(title = plot_title, fill = NULL) +
-    guides(fill = guide_legend(title.position = "top", ncol=3))+
-    theme(axis.title.x = element_blank(),
-          axis.title.y = element_blank(),
-          panel.grid.major = element_blank(),
-          panel.grid.minor = element_blank(),
-          legend.title = element_text(size = 12),
-          legend.text = element_text(size = 10),
-          legend.key.height = unit(0.25, "cm"),
-          legend.key.width = unit(0.25, "cm"),
-          legend.position = "bottom",
-          legend.justification = c(0,0.8))
-  
-  return(plot_lc)
-}
-
-
 
 
 # calc_res_conve_factor_to_ha ---------------------------------------------
@@ -925,7 +924,7 @@ calc_lc_freq <- function(raster_list) {
   
   # Sort by the count of the last raster layer in descending order
   freq_df <- dplyr::arrange(freq_df, dplyr::desc(freq_df[[ncol(freq_df)]]))
-  freq_df <- dplyr::rename(freq_df, `Jenis tutupan lahan` = value)
+  freq_df <- dplyr::rename(freq_df, `Land-use/cover types` = value)
   
   # Check if all SpatRaster objects have a time attribute
   all_times_present <- all(sapply(raster_list, function(x) !is.null(time(x))))
@@ -1054,7 +1053,7 @@ abbreviate_by_column <- function(df, col_names = NULL, remove_vowels= FALSE) {
 #' @examples
 #'  \dontrun{
 #' plot_lc_freq(lc_table = lc_tbl,
-#'              column_lc_type = "Jenis tutupan lahan",
+#'              column_lc_type = "Land-use/cover types",
 #'              column_T1 = "NTT_LC90_count",
 #'              column_T2 = "NTT_LC20_count")
 #' }
@@ -1066,14 +1065,20 @@ plot_lc_freq <- function(lc_table, column_lc_type, column_T1, column_T2) {
   stopifnot(is.character(column_T1))
   stopifnot(is.character(column_T2))
   
+  zero_value <- lc_table[[column_T1]][1] * 0
+  
   # Replace NA values with 0
   lc_table <- lc_table %>%
-    mutate(!!sym(column_T1) := replace_na(!!sym(column_T1), 0),
-           !!sym(column_T2) := replace_na(!!sym(column_T2), 0))
+    mutate(!!sym(column_T1) := tidyr::replace_na(!!sym(column_T1), zero_value),
+           !!sym(column_T2) := tidyr::replace_na(!!sym(column_T2), zero_value))
+  
+  # lc_table <- lc_table %>%
+  #   mutate(!!sym(column_T1) := tidyr::replace_na(!!sym(column_T1), 0),
+  #          !!sym(column_T2) := tidyr::replace_na(!!sym(column_T2), 0))
   
   # Reshape data to long format. This structure is more suitable for plotting.
   lc_table_long <- lc_table %>%
-    pivot_longer(cols = c(all_of(column_T1), all_of(column_T2)),
+    tidyr::pivot_longer(cols = c(all_of(column_T1), all_of(column_T2)),
                  names_to = "Year",
                  values_to = "Count")
   
@@ -1082,17 +1087,17 @@ plot_lc_freq <- function(lc_table, column_lc_type, column_T1, column_T2) {
   
   # Reorder the factor levels of Land_Cover_Type based on the count from Timepoint 1 data
   lc_table_T1 <- lc_table %>%
-    mutate(!!column_lc_type := fct_reorder(!!sym(column_lc_type), !!sym(column_T1)))
+    mutate(!!column_lc_type := forcats::fct_reorder(!!sym(column_lc_type), !!sym(column_T1)))
   
   # Create lc_table_long with new level order
   lc_table_long <- lc_table_T1 %>%
-    pivot_longer(cols = c(column_T1, column_T2),
+    tidyr::pivot_longer(cols = c(column_T1, column_T2),
                  names_to = "Year",
                  values_to = "Count") %>% 
     mutate(Count_numeric = as.numeric(Count))
 
   # Wrap the text of Land_Cover_Type to make it fit into two lines
-  lc_table_long[[column_lc_type]] <- factor(str_wrap(as.character(lc_table_long[[column_lc_type]]), width = 30))
+  lc_table_long[[column_lc_type]] <- factor(stringr::str_wrap(as.character(lc_table_long[[column_lc_type]]), width = 30))
   roundUp <- function(x) 10^ceiling(log10(x))
   # Create the Timepoint 1 plot with positive values
   plot1 <- ggplot(lc_table_long[lc_table_long$Year == column_T1,],
@@ -1124,7 +1129,7 @@ plot_lc_freq <- function(lc_table, column_lc_type, column_T1, column_T2) {
     theme(axis.text.y = element_text(angle = 0, hjust = 0.5))
   
   # Arrange the plots side by side using the cowplot package
-  final_plot <- plot_grid(plot1, lc_label, plot2, align = "h", nrow = 1, rel_widths = c(1, 0.2, 1))
+  final_plot <- cowplot::plot_grid(plot1, lc_label, plot2, align = "h", nrow = 1, rel_widths = c(1, 0.2, 1))
   
   return(final_plot)
 }
@@ -1185,11 +1190,11 @@ lcc_summary_by_pu <- function(crosstab_tbl, pu_column, pu_name, sankey_area_cuto
     sankey_pu <- filter_crosstab |>
       create_sankey(area_cutoff = sankey_area_cutoff, change_only = FALSE)
   }
-  
-  
-  
   # Calculate the top land cover changes based on the filtered crosstab table
-  luc_top_pu <- filter_crosstab |>
+  luc_top_pu <- filter_crosstab %>% 
+    mutate(
+      !!paste0("%") := round((.[[4]] / sum(.[[4]], na.rm = TRUE)) * 100, 2)
+    ) %>% 
     calc_top_lcc(n_rows = n_top_lcc)
   
   crosstab_xtab <- filter_crosstab |> dplyr::select(1,2,3)
@@ -1198,8 +1203,6 @@ lcc_summary_by_pu <- function(crosstab_tbl, pu_column, pu_name, sankey_area_cuto
   # Return a list containing the Sankey plot and the top land cover changes
   return(list(sankey_pu = sankey_pu, luc_top_pu = luc_top_pu, crosstab_pu = crosstab_pu))
 }
-
-
 
 # create_sankey -----------------------------------------------------------
 
@@ -1250,21 +1253,33 @@ create_sankey <- function(freq_table, area_cutoff = 10000, change_only = FALSE) 
     value_col <- "Freq"
   }
   
+  # 1. Prepare the base data frame depending on the 'change_only' flag
   if(change_only){
-    df_filtered <- freq_table %>%
-      mutate_if(is.factor, as.character) %>%
-      rowwise() %>%
-      filter(n_distinct(c_across(-length(freq_table))) > 1) %>%
-      ungroup() %>%
-      filter((!!sym(value_col)) > area_cutoff)
+    base_df <- freq_table %>%
+      dplyr::mutate_if(is.factor, as.character) %>%
+      dplyr::rowwise() %>%
+      # This filters for rows where the 'from' and 'to' classes are different
+      dplyr::filter(dplyr::n_distinct(dplyr::c_across(-{{value_col}})) > 1) %>%
+      dplyr::ungroup()
   } else {
-    df_filtered <- freq_table %>%
-      dplyr::filter((!!sym(value_col)) > area_cutoff)
+    base_df <- freq_table
   }
   
-  # Error handling: if dataframe is empty after filtering
+  # 2. Attempt to filter the base data frame by the specified area_cutoff
+  df_filtered <- base_df %>%
+    dplyr::filter((!!rlang::sym(value_col)) > area_cutoff)
+  
+  # 3. Conditional Check: If filtering removed all data, warn the user and revert.
+  if (nrow(df_filtered) == 0 && nrow(base_df) > 0) {
+    warning(paste0("The specified 'area_cutoff' of ", area_cutoff, " resulted in no data. ",
+                   "The cutoff has been ignored to generate the plot with all available data."))
+    # Revert to the unfiltered base data
+    df_filtered <- base_df
+  }
+  
+  # 4. Final Safeguard: If there's no data to plot even with a zero cutoff, then stop.
   if(nrow(df_filtered) == 0){
-    stop("No data left after filtering, please check your inputs.")
+    stop("No data available to create a Sankey diagram (the input table might be empty or contain no changes).")
   }
   
   # Get column names (years) without the 'X' prefix and 'Freq'
@@ -1670,31 +1685,48 @@ color_forest_trajectories <- function() {
 #' @export
 #' @importFrom tibble tibble
 color_landuse_trajectories <- function() {
-  # Create the tibble with trajectory categories and their corresponding colors
+  # Create the tibble with the final corrected trajectory IDs, names, and colors
   color_lookup_trajectory <- tibble(
-    value = c(1,2,3,4,5,6,7,8,9
-    ),
+    value = 1:18,
     trajectory = c(
       "Stable natural forest",
+      "Forest Loss to logged-over forest",
+      "Forest Loss to tree cropping",
+      "Forest Loss to bare land and abandoned",
+      "Forest Loss to cropland",
+      "Forest Loss to agroforest",
+      "Forest Loss to other",
+      "Forest Loss to infrastructure",
       "Recovery to forest",
-      "Loss to logged-over forest",
-      "Other",
-      "Recovery to tree cropping",
-      "Loss to bare land and abandoned",
-      "Loss to cropland",
+      "Stable",
+      "Conversion to bare land and abandoned",
+      "Conversion to cropland",
       "Recovery to agroforest",
-      "Loss to infrastructure"
+      "Conversion to other",
+      "Conversion to infrastructure",
+      "Recovery to tree cropping",
+      "Other",
+      "Conversion to tree cropping"
     ),
     color_palette = c(
-      "#228B22",  # Green for stable natural forest
-      "#ADFF2F",  # Light Green for forest recovery
-      "#FF8424",  # Goldenrod for logged-over forest loss
-      "#808080",  # Grey for other
-      "#8B4513",  # Saddle Brown for tree cropping
-      "#FE6AB2",  # Crimson for bare land and abandoned
-      "#FFFE00",  # Orange Red for cropland loss
-      "#9E00B3",  # Pale Violet Red for agroforest recovery
-      "#FF0000"   # Dark Red for infrastructure loss
+      "#006600",  # 1. Stable natural forest: Strong Green
+      "#00B300",  # 2. Forest Loss to logged-over forest: Sandy Brown
+      "#D2691E",  # 3. Forest Loss to tree cropping: Chocolate Brown
+      "#FA8072",  # 4. Forest Loss to bare land: Hot Pink
+      "#FFD700",  # 5. Forest Loss to cropland: Gold/Yellow
+      "#DA70D6",  # 6. Forest Loss to agroforest: Orchid (Purple-Pink)
+      "#BDB76B",  # 7. Forest Loss to other: Dark Khaki
+      "#FF0000",  # 8. Forest Loss to infrastructure: Bright Red
+      "#90EE90",  # 9. Recovery to forest: Light Green
+      "#D3D3D3",  # 10. Stable: White
+      "#00FFFF",  # 11. Conversion to bare land: Tan
+      "#FFA500",  # 12. Conversion to cropland: Orange
+      "#6BB300",  # 13. Recovery to agroforest: Dark Orchid
+      "#E6E6FA",  # 14. Conversion to other: Lavender
+      "#B22222",  # 15. Conversion to infrastructure: Firebrick Red
+      "#9ACD32",  # 16. Recovery to tree cropping: Yellow-Green
+      "#000000",  # 17. Other: Dark Grey
+      "#8B4513"   # 18. Conversion to tree cropping: Saddle Brown
     )
   )
   
@@ -1723,7 +1755,7 @@ rasterise_multipolygon <- function(sf_object, raster_res = c(100,100), field = "
   # Error checking
   if (!inherits(sf_object, "sf")) stop("sf_object must be an sf object.")
   if (!all(sf::st_geometry_type(sf_object) == "MULTIPOLYGON")) stop("All features in sf_object must be MULTIPOLYGONs.")  # Check if sf_object has UTM projection
-  if (!grepl("\\+proj=utm", st_crs(sf_object)$proj4string)) stop("sf_object must have UTM projection system.")
+  if (!grepl("\\+units=m", st_crs(sf_object)$proj4string)) stop("sf_object must have UTM projection system.")
   if (is.null(sf::st_drop_geometry(sf_object)) || !(field %in% names(sf::st_drop_geometry(sf_object)))) stop("sf_object must contain an attribute table with at least one numeric/factor column.")
   if (!is.numeric(sf_object[[field]]) && !is.factor(sf_object[[field]])) stop("The field must be numeric or a factor.")
   
@@ -1862,6 +1894,7 @@ run_preques_analysis <- function(lc_t1_input, lc_t2_input, admin_z_input,
   # Run ques-b for lc
   start_time <- Sys.time()
   cat("Started at:", format(start_time, "%Y-%m-%d %H:%M:%S"), "\n")
+  
   # Load lookup tables
   lc_lookup <- if(!is.null(lc_lookup_input) && file.exists(lc_lookup_input$datapath)) {
     read.csv(lc_lookup_input$datapath)
@@ -1887,6 +1920,8 @@ run_preques_analysis <- function(lc_t1_input, lc_t2_input, admin_z_input,
     stop("Invalid or missing Trajectory lookup table")
   }
   
+  if (!is.null(progress_callback)) progress_callback(0.2, "Preparing land cover/use data")
+  
   # Prepare land cover data
   prepare_lc_data <- function(lc_input, time_point) {
     if(is.null(lc_input) || !file.exists(lc_input$datapath)) {
@@ -1902,14 +1937,13 @@ run_preques_analysis <- function(lc_t1_input, lc_t2_input, admin_z_input,
     t1 = prepare_lc_data(lc_t1_input, time_points[["t1"]]),
     t2 = prepare_lc_data(lc_t2_input, time_points[["t2"]])
   )
-  if (!grepl("\\+proj=utm", st_crs(lc_data$t1)$proj4string)) 
+  if (!grepl("\\+units=m", st_crs(lc_data$t1)$proj4string)) 
     stop("Land use/cover T1 must have UTM projection system.")
   if (!grepl("\\+units=m", st_crs(lc_data$t1)$proj4string)) {
     stop("Land use/covert T1 must have units in meters.")
   }
-  
-  if (!is.null(progress_callback)) progress_callback(0.2, "Land cover data prepared")
-  
+
+  if (!is.null(progress_callback)) progress_callback(0.3, "Preparing planning unit data")
   
   # Prepare administrative zones data
   if(!inherits(admin_z_input, "SpatRaster")){
@@ -1919,8 +1953,6 @@ run_preques_analysis <- function(lc_t1_input, lc_t2_input, admin_z_input,
   } else {
     admin_z <- admin_z_input
   }
-
-  if (!is.null(progress_callback)) progress_callback(0.3, "Planning unit data prepared")
   
   harmonised_rasters <-
     check_and_harmonise_geometries(lc_t1 = lc_data$t1, lc_t2 = lc_data$t2, admin = admin_z)
@@ -1928,6 +1960,8 @@ run_preques_analysis <- function(lc_t1_input, lc_t2_input, admin_z_input,
   lc_data$t1 <- harmonised_rasters$lc_t1
   lc_data$t2 <- harmonised_rasters$lc_t2
   admin_z <- harmonised_rasters$admin
+  
+  if (!is.null(progress_callback)) progress_callback(0.5, "Running main Pre-QuES analysis")
 
   # Run main Pre-QuES analysis
   output_pre_ques <- ques_pre(
@@ -1935,10 +1969,9 @@ run_preques_analysis <- function(lc_t1_input, lc_t2_input, admin_z_input,
     convert_to_Ha = TRUE
   )
 
-  if (!is.null(progress_callback)) progress_callback(0.5, "Main Pre-QuES analysis completed")
-
-  # Run trajectory analysis
+  if (!is.null(progress_callback)) progress_callback(0.7, "Running Pre-QuES trajectory analysis")
   
+  # Run trajectory analysis
   output_pre_ques_traj <- ques_pre_trajectory(
     lc_data$t1, lc_data$t2, admin_z, lc_lookup, lookup_trajectory,
     trajectory_column_name = "trajectory",
@@ -1951,8 +1984,6 @@ run_preques_analysis <- function(lc_t1_input, lc_t2_input, admin_z_input,
   #   convert_to_Ha = TRUE
   # )
 
-  if (!is.null(progress_callback)) progress_callback(0.7, "Pre-QuES Trajectory analysis completed")
-
   # End of the script
   end_time <- Sys.time()
   cat("Ended at:", format(end_time, "%Y-%m-%d %H:%M:%S"), "\n")
@@ -1963,6 +1994,8 @@ run_preques_analysis <- function(lc_t1_input, lc_t2_input, admin_z_input,
     session_log = format_session_info_table(),
     output_dir = output_dir
   )
+  
+  if (!is.null(progress_callback)) progress_callback(0.9, "Generating Pre-QuES report")
 
   # Generate and save outputs
   generate_outputs(output_pre_ques, output_pre_ques_traj, #output_pre_ques_def,
@@ -1992,6 +2025,7 @@ run_preques_analysis <- function(lc_t1_input, lc_t2_input, admin_z_input,
 #'
 #' @importFrom terra writeRaster cats
 #' @importFrom utils write.csv
+#' @importFrom writexl write_xlsx
 #'
 #' @export
 generate_outputs <- function(output_pre_ques, output_pre_ques_traj, #output_pre_ques_def,
@@ -2003,6 +2037,9 @@ generate_outputs <- function(output_pre_ques, output_pre_ques_traj, #output_pre_
   write.csv(output_pre_ques$landscape_level$crosstab_long,
             file.path(output_dir, "PreQuES_luc_change_transition_table.csv"),
             row.names = FALSE)
+  writexl::write_xlsx(output_pre_ques$landscape_level$crosstab_long,
+                      path = file.path(output_dir, 
+                                "PreQuES_luc_change_transition_table.xlsx"))
   
   # Export Change Trajectory lookup table and raster
   cats(output_pre_ques_traj$landscape_level$luc_trajectory_map)[[1]] %>%
@@ -2083,12 +2120,15 @@ generate_preques_report <- function(output_pre_ques,
   # saveRDS(output_pre_ques_def, file = file.path(temp_dir, "LUMENS_ques_pre_def_output.rds"))
 
   # Copy report template and functions to temporary directory
-  if (file.exists("../report_template/ques_pre.Rmd")){
-    ques_pre_report_path <- "../report_template/ques_pre.Rmd"
+  if (file.exists("../report_template/ques_pre_report_template_INA.Rmd")){
+    ques_pre_report_path <- "../report_template/ques_pre_report_template_INA.Rmd"
     helper_functions_path <- "../rscript/functions_ques_pre.R"
 
+  } else if (file.exists("../../03_preques/report_template/ques_pre_report_template_INA.Rmd")){
+    ques_pre_report_path <- "../../03_preques/report_template/ques_pre_report_template_INA.Rmd"
+    helper_functions_path <- "../../03_preques/rscript/functions_ques_pre.R"
   } else {
-    ques_pre_report_path <- "03_preques/report_template/ques_pre.Rmd"
+    ques_pre_report_path <- "03_preques/report_template/ques_pre_report_template_INA.Rmd"
     helper_functions_path <- "03_preques/rscript/functions_ques_pre.R"
   }
 
@@ -2175,7 +2215,8 @@ read_shapefile <- function(shp_input) {
     print(list.files(uploaded_dir))
     
     # Read and return the shapefile
-    sf_object <- sf::st_read(shp_file)
+    sf_object1 <- sf::st_read(shp_file)
+    sf_object <- st_cast(sf_object1, "MULTIPOLYGON")
     return(sf_object)
   }, error = function(e) {
     cat("Error occurred:", e$message, "\n")
@@ -2203,6 +2244,7 @@ process_planning_unit <- function(zone_type, zone_input, lc_t1_raster) {
     zone_raster <- as.factor(terra::rast(zone_input$datapath))
     lookup_zone <- NULL
   } else {
+    
     sf_object <- read_shapefile(zone_input)
     
     if (is.null(sf_object)) {
@@ -2256,3 +2298,207 @@ format_session_info_table <- function() {
 }
 
 easy_to_read_numbers <- scales::label_comma()
+
+#' Render a DataTable with Enhanced Features
+#'
+#' Creates an interactive DT::datatable with common extensions and styling options
+#' pre-configured for ease of use. Includes export buttons, responsive design,
+#' professional styling, and automatic numeric formatting.
+#'
+#' @param data A data frame or matrix containing the data to be displayed.
+#' @param caption Character string specifying the table caption (optional).
+#' @param digits Integer specifying the number of decimal places for percentages (default = 2).
+#' @param area_digits Integer specifying the number of decimal places for area values (default = 0).
+#' @param notification_timeout Time in milliseconds for the copy notification to auto-dismiss (default = 3000 = 3 seconds).
+#'
+#' @return A DT::datatable object with enhanced features and styling.
+#'
+#' @details
+#' This function provides a convenient wrapper for creating DataTables with
+#' commonly used features:
+#' \itemize{
+#'   \item \strong{Extensions}: Buttons (export functionality) and Responsive (mobile-friendly)
+#'   \item \strong{Options}: Pagination, search, fixed columns, auto-width, ordering
+#'   \item \strong{Styling}: Display class with stripe and hover effects
+#'   \item \strong{Export}: Copy, CSV, and Excel export buttons
+#'   \item \strong{Formatting}: Automatic numeric formatting with thousands separators
+#'   \item \strong{Notification}: Auto-dismissing copy notifications
+#' }
+#'
+#' The DOM layout includes Buttons (B), length menu (l), filter (f), 
+#' processing (r), table (t), information (i), and pagination (p).
+#'
+#' @examples
+#' \dontrun{
+#' # Basic usage
+#' render_dt_table(mtcars, caption = "Motor Trend Car Road Tests")
+#'
+#' # Without caption
+#' render_dt_table(iris)
+#'
+#' # Custom decimal places
+#' render_dt_table(mtcars, digits = 0)
+#'
+#' # Use in R Markdown
+#' ```{r}
+#' library(DT)
+#' render_dt_table(mtcars, "Sample Data Table")
+#' ```
+#' }
+#'
+#' @seealso
+#' \code{\link[DT]{datatable}}, \code{\link[DT]{DTOutput}}
+#'
+#' @export
+render_dt_table <- function(data, caption = NULL, digits = 2, area_digits = 0, notification_timeout = 1000) {
+  css_fix <- htmltools::tags$style(htmltools::HTML(sprintf("
+    div.dt-button-info {
+      position: fixed;
+      top: 50%%;
+      left: 50%%;
+      transform: translate(-50%%, -50%%);
+      z-index: 10000;
+      background: white;
+      padding: 20px;
+      border: 2px solid #999;
+      border-radius: 5px;
+      box-shadow: 0 0 10px rgba(0,0,0,0.3);
+      animation: fadeOut %dms ease-in %dms forwards;
+    }
+    
+    @keyframes fadeOut {
+      from { opacity: 1; }
+      to { opacity: 0; visibility: hidden; }
+    }
+  ", notification_timeout, notification_timeout)))
+  
+  formatted_data <- data
+  numeric_cols <- which(sapply(data, function(x) {
+    is.numeric(x) || (inherits(x, "units") && is.numeric(as.numeric(x)))
+  }))
+  
+  # Apply formatting to numeric columns
+  if (length(numeric_cols) > 0) {
+    for (col in numeric_cols) {
+      col_data <- data[[col]]
+      col_name <- names(data)[col]
+      is_percentage_col <- grepl("^%|Percent|Percentage|% T1|% T2", col_name, ignore.case = TRUE)
+      if (inherits(col_data, "units")) {
+        numeric_values <- as.numeric(col_data)
+        units_attr <- attributes(col_data)
+        is_integer_col <- all(numeric_values == floor(numeric_values), na.rm = TRUE)
+        if (is_integer_col) {
+          formatted_values <- format(numeric_values, big.mark = ",", scientific = FALSE, trim = TRUE)
+        } else {
+          formatted_values <- format(round(numeric_values, area_digits), big.mark = ",", scientific = FALSE, nsmall = area_digits, trim = TRUE)
+        }
+        if (!is.null(units_attr$units)) {
+          formatted_data[[col]] <- paste(formatted_values, units_attr$units)
+        } else {
+          formatted_data[[col]] <- formatted_values
+        }
+      } else {
+        is_integer_col <- all(col_data == floor(col_data), na.rm = TRUE)
+        if (is_percentage_col) {
+          formatted_data[[col]] <- format(round(col_data, digits), nsmall = digits, trim = TRUE)
+        } else if (is_integer_col) {
+          formatted_data[[col]] <- format(col_data, big.mark = ",", scientific = FALSE, trim = TRUE)
+        } else {
+          formatted_data[[col]] <- format(round(col_data, area_digits), big.mark = ",", scientific = FALSE, nsmall = area_digits, trim = TRUE)
+        }
+      }
+    }
+  }
+  
+  dt <- DT::datatable(
+    formatted_data,
+    extensions = c('Buttons', 'Responsive'),
+    options = list(
+      paging = TRUE,
+      searching = TRUE,
+      fixedColumns = TRUE,
+      autoWidth = TRUE,
+      ordering = TRUE,
+      dom = 'Blfrtip',
+      buttons = list(
+        list(extend = "copy", 
+             className = "btn btn-light btn-sm",
+             text = "Copy",
+             title = caption),
+        list(extend = "csv",  
+             className = "btn btn-light btn-sm",
+             title = caption),
+        list(extend = "excel", 
+             className = "btn btn-light btn-sm",
+             title = caption)
+      )
+    ),
+    class = "display stripe hover",
+    caption = caption,
+    rownames = FALSE
+  )
+  
+  htmltools::tagList(css_fix, dt)
+}
+
+#' Plot Categorical Raster Map with Interactive Visualization
+#'
+#' Creates a generic interactive map for any classified raster data using
+#' mapview, with proper classification, coloring, and legend.
+#'
+#' @param cat_raster A SpatRaster object (from terra package) containing
+#'   classification values. The raster should contain integer values
+#'   corresponding to different categories.
+#' @param cat_table A data frame containing the classification scheme.
+#'   The **first column** must be the numeric codes (ID) and the
+#'   **second column** must be the category names. It may optionally
+#'   include a column named 'color_palette' with hex color codes for custom colors.
+#' @param yr Character or numeric value representing the year or time period
+#'   for the map. Used in the layer name and legend title.
+#' @param layer_title A character string for the layer name prefix in the legend
+#'   and layer control. Defaults to "Layer".
+#'
+#' @return A mapview object containing an interactive leaflet map with the
+#'   categorical data displayed using the specified colors and including a legend.
+#'
+#' @details This function performs the following steps:
+#' \enumerate{
+#'   \item Filters the category table to include only classes present in the raster.
+#'   \item Reclassifies raster values to a sequential index for consistent coloring.
+#'   \item Converts the raster to a categorical factor with proper labels.
+#'   \item Applies a color palette. If a 'color_palette' column exists in `cat_table`,
+#'         it will be used. Otherwise, a predefined color set is applied.
+#'   \item Creates an interactive map with mapview.
+#'   \item Adds a custom legend with category names and colors.
+#' }
+#'
+#' @note The function requires the following packages: terra, mapview, leaflet,
+#'   and dplyr (for the pipe operator).
+#'
+#' @examples
+#' \dontrun{
+#' # Load required packages
+#' library(terra)
+#' library(mapview)
+#'
+#' # Create example data
+#' class_raster <- rast(nrows = 100, ncols = 100, vals = sample(1:3, 10000, replace = TRUE))
+#'
+#' # Create a table with custom colors
+#' class_table <- data.frame(
+#'   CODE = 1:3,
+#'   CLASS_NAME = c("Class A", "Class B", "Class C"),
+#'   color_palette = c("#228B22", "#FF0000", "#FFFF00")
+#' )
+#'
+#' # Create the interactive map
+#' cat_map <- plot_categorical_raster_mapview(class_raster, class_table, yr = 2025, layer_title = "Classification")
+#' cat_map # Display the map
+#' }
+#'
+#' @importFrom terra values classify as.factor levels<- activeCat coltab ncell
+#' @importFrom mapview mapview
+#' @importFrom leaflet colorFactor addLegend
+#' @importFrom dplyr %>%
+#' @export
+

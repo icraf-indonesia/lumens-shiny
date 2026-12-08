@@ -1,4 +1,6 @@
 server <- function(input, output, session) {
+  options(shiny.maxRequestSize = 100 * 1024^2)
+  
   # Directory selection
   volumes <- c(Home = fs::path_home(), "R Installation" = R.home(), getVolumes()())
   shinyDirChoose(input, "output_dir", roots = volumes, session = session)
@@ -30,11 +32,23 @@ server <- function(input, output, session) {
     }
   })
   
-  output$user_guide <- renderUI({
-    path <- "../helpfile/quesh_quick_user_guide.Rmd"
-    if (file.exists(path)) {
-      html_content <- rmarkdown::render(path, output_format = "html_fragment", quiet = TRUE)
-      HTML(readLines(html_content))
+  # Dynamically check which user guide file exists
+  output$dynamic_guide <- renderUI({
+    guide_paths <- c("06_quesh/helpfile/quesh_quick_user_guide.Rmd",
+                     "../helpfile/quesh_quick_user_guide.Rmd")
+    
+    # Find the first path that exists
+    valid_path <- NULL
+    for (path in guide_paths) {
+      if (file.exists(path)) {
+        valid_path <- path
+        break
+      }
+    }
+    
+    # If a valid path is found, include it as markdown
+    if (!is.null(valid_path)) {
+      withMathJax(includeMarkdown(valid_path))
     } else {
       HTML("<p>User guide file not found.</p>")
     }
@@ -91,7 +105,7 @@ server <- function(input, output, session) {
   observeEvent(input$run_analysis, {
     # Check if any input is missing
     missing_inputs <- c()
-    
+
     if (is.null(input$output_dir) || is.null(rv$output_dir) || is.null(selected_output_dir())) {
       missing_inputs <- c(missing_inputs, "Output Directory")
     }
@@ -149,7 +163,7 @@ server <- function(input, output, session) {
         missing_inputs <- c(missing_inputs, "Year")
       }
     }
-    
+
     # If there are missing inputs, show a notification and stop
     if (length(missing_inputs) > 0) {
       showNotification(
@@ -163,18 +177,11 @@ server <- function(input, output, session) {
       tryCatch({
         start_time <- Sys.time()
         showNotification("Analysis is running. Please wait...", type = "message", duration = NULL, id = "running_notification")
+        shinyjs::disable("run_analysis")
+        incProgress(0.1, detail = "Preparing data inputs")
 
-        req(rv$output_dir)
-        req(rv$rainfall_file)
-        req(rv$dem_file)
-        req(rv$sand_file)
-        req(rv$silt_file)
-        req(rv$clay_file)
-        req(rv$orgc_file)
-        req(rv$pu_file)
-        req(rv$c_ref_file)
-        req(rv$map_resolution)
-        
+        # Rename uploaded file
+        lapply(list(rv$output_dir, rv$rainfall_file, rv$dem_file, rv$sand_file, rv$silt_file, rv$clay_file, rv$orgc_file, rv$pu_file, rv$c_ref_file, rv$map_resolution), req)
         rainfall_path <- rename_uploaded_file(input_file = rv$rainfall_file)
         dem_path <- rename_uploaded_file(input_file = rv$dem_file)
         sand_path <- rename_uploaded_file(input_file = rv$sand_file)
@@ -200,28 +207,20 @@ server <- function(input, output, session) {
           req(rv$t1)
           lc1_path <- rename_uploaded_file(input_file = rv$lc_t1_file)
         }
-        
-        shinyjs::disable("run_analysis")
-        incProgress(0.1, detail = "Preparing data inputs")
-        
+      
         # Prepare the planning unit
         pu1 <- read_shapefile(shp_input = rv$pu_file)
         pu <- rasterise_multipolygon(sf_object = pu1, raster_res = c(rv$map_resolution, rv$map_resolution), field = paste0(colnames(st_drop_geometry(pu1[1]))))
+        names(pu) <- tools::file_path_sans_ext(rv$pu_file$name[1])
         
         # Prepare R factor input
         rainfall <- rast(rainfall_path)
         rainfall <- terra::resample(rainfall, pu, method = "near")
-        
+
         # Prepare K factor input
-        sand <- rast(sand_path)
-        silt <- rast(silt_path)
-        clay <- rast(clay_path)
-        orgc <- rast(orgc_path)
-        sand <- terra::resample(sand, pu)
-        silt <- terra::resample(silt, pu)
-        clay <- terra::resample(clay, pu)
-        orgc <- terra::resample(orgc, pu)
-        soil_stack <- c(sand, silt, clay, orgc)
+        soil_files <- list(sand_path, silt_path, clay_path, orgc_path)
+        soil_stack <- lapply(soil_files, function(file) terra::resample(rast(file), pu))
+        soil_stack <- do.call(c, soil_stack)
         
         # Prepare LS factor input
         dem <- rast(dem_path)
@@ -231,14 +230,17 @@ server <- function(input, output, session) {
         c_ref <- readr::read_csv(c_factor_path)
         
         if (input$multiseries == "two_step"){
-          landcover_t1 <- rast(lc1_path)
-          landcover_t2 <- rast(lc2_path)
-          landcover_t1_viz <- lc_class_categorize(landcover = landcover_t1, c_ref = c_ref)
-          landcover_t2_viz <- lc_class_categorize(landcover = landcover_t2, c_ref = c_ref)
+          landcover_t1_raw <- rast(lc1_path)
+          landcover_t2_raw <- rast(lc2_path)
+          landcover_t1 <- terra::resample(landcover_t1_raw, pu)
+          landcover_t2 <- terra::resample(landcover_t2_raw, pu)
+          landcover_t1_viz <- prepare_lc_data_quesh(lc_input = rv$lc_t1_file, lookup_table = c_ref, time_point = rv$t1, ref = pu)
+          landcover_t2_viz <- prepare_lc_data_quesh(lc_input = rv$lc_t2_file, lookup_table = c_ref, time_point = rv$t2, ref = pu)
           landcover_stack <- c(landcover_t1_viz, landcover_t2_viz)
         } else {
-          landcover_t1 <- rast(lc1_path)
-          landcover_t1_viz <- lc_class_categorize(landcover = landcover_t1, c_ref = c_ref)
+          landcover_t1_raw <- rast(lc1_path)
+          landcover_t1 <- terra::resample(landcover_t1_raw, pu)
+          landcover_t1_viz <- prepare_lc_data_quesh(lc_input = rv$lc_t1_file, lookup_table = c_ref, time_point = rv$t1, ref = pu)
         }
         
         # Prepare P factor input parameters
@@ -252,10 +254,10 @@ server <- function(input, output, session) {
         # Run RUSLE analysis
         incProgress(0.3, detail = "Processing QuES-H analysis")
         a <- quesh_rusle_calc(rainfall = rainfall, 
-                              sand = sand, 
-                              silt = silt, 
-                              clay = clay, 
-                              orgc = orgc, 
+                              sand = soil_stack[[1]], 
+                              silt = soil_stack[[2]], 
+                              clay = soil_stack[[3]], 
+                              orgc = soil_stack[[4]], 
                               dem = dem, 
                               landcover_t1 = landcover_t1,
                               landcover_t2 = landcover_t2,
@@ -267,14 +269,14 @@ server <- function(input, output, session) {
         incProgress(0.5, detail = "Post processing analysis")
         # Reclassify erosion rates based on China National Standard (2008)
         breaks <- c(-Inf, 5, 25, 50, 80, 150, Inf)
-        labels <- c("Slight (< 5 ton/ha/yr)", 
-                    "Mild (5-25 ton/ha/yr)", 
-                    "Moderate (25-50 ton/ha/yr)", 
-                    "Strong (50-80 ton/ha/yr)", 
-                    "Very strong (80-150 ton/ha/yr)", 
-                    "Severe (> 150 ton/ha/yr)")
+        labels <- c("Slight (< 5 ton/ha.yr)", 
+                    "Mild (5-25 ton/ha.yr)", 
+                    "Moderate (25-50 ton/ha.yr)", 
+                    "Strong (50-80 ton/ha.yr)", 
+                    "Very strong (80-150 ton/ha.yr)", 
+                    "Severe (> 150 ton/ha.yr)")
         rcl_matrix <- cbind(breaks[-length(breaks)], breaks[-1], 1:(length(breaks)-1))
-        
+
         # Post Analysis Work
         if (input$multiseries == "two_step"){
           
@@ -291,8 +293,11 @@ server <- function(input, output, session) {
           # Reclassify erosion rate
           erosion_classified_t1 <- classify(erosion_t1, rcl = rcl_matrix)
           erosion_classified_t2 <- classify(erosion_t2, rcl = rcl_matrix)
+          
           levels(erosion_classified_t1) <- data.frame(id=1:6, category=labels)
           levels(erosion_classified_t2) <- data.frame(id=1:6, category=labels)
+          names(erosion_classified_t1) <- tools::file_path_sans_ext("Soil Erosion Potential")
+          names(erosion_classified_t2) <- tools::file_path_sans_ext("Soil Erosion Potential")
           erosion_stack <- c(erosion_classified_t1, erosion_classified_t2)
           
           # Create dataset of erosion estimation
@@ -314,13 +319,14 @@ server <- function(input, output, session) {
           
           # Calculate erosion difference between two series of time
           e_diff <- erosion_classified_t2 - erosion_classified_t1
-          e_rcl_matrix <- matrix(c(-Inf, -0.0001, 1,  # Class 1: Erosion risk decrease
-                                   -0.0001, 0.0001, 2,  # Class 2: No erosion risk changes
-                                   0.0001, Inf, 3),   # Class 3: Erosion risk increase
+          e_rcl_matrix <- matrix(c(-Inf, -0.0001, 1,  # Class 1: Erosion potential decrease
+                                   -0.0001, 0.0001, 2,  # Class 2: No erosion potential changes
+                                   0.0001, Inf, 3),   # Class 3: Erosion potential increase
                                  ncol = 3, byrow = TRUE)
           e_diff_classified <- classify(e_diff, rcl = e_rcl_matrix)
-          e_labels <- c("Erosion risk decrease", "No erosion risk changes", "Erosion risk increase")
+          e_labels <- c("Soil erosion potential decrease", "No soil erosion potential changes", "Soil erosion potential increase")
           levels(e_diff_classified) <- data.frame(id=1:3, category=e_labels)
+          names(e_diff_classified) <- tools::file_path_sans_ext("Soil Erosion Changes")
           
           # Create erosion difference data table
           erosion_diff_db <- erosion_dataset(erosion_classified = e_diff_classified, map_resolution = rv$map_resolution)
@@ -332,6 +338,7 @@ server <- function(input, output, session) {
           
           # Calculate erosion difference for each planning unit class
           summary_e_diff_pu_df <- compute_erosion_per_pu(erosion_classified = e_diff_classified, pu = pu)
+          erosion_stat <- calculate_erosion_stats(erosion_t1 = erosion_t1, erosion_t2 = erosion_t2, pu = pu)
           
           # Export the results
           incProgress(0.6, detail = "Exporting results")
@@ -377,6 +384,7 @@ server <- function(input, output, session) {
             e_pu_df = summary_e_pu_df,
             e_diff_table = erosion_diff_db,
             e_pu_diff_table = summary_e_diff_pu_df,
+            e_stat = erosion_stat,
             multiseries = input$multiseries,
             map_resolution = rv$map_resolution,
             rainfall_path = rainfall_path,
@@ -404,13 +412,13 @@ server <- function(input, output, session) {
             highest_erosion_class_area_t2 = max(erosion_db_t2[[2]]),
             highest_erosion_class_percentage_t1 = max(erosion_db_t1[[3]]),
             highest_erosion_class_percentage_t2 = max(erosion_db_t1[[3]]),
-            severe_area_t1 = erosion_db_t1 %>% filter(Class == "Severe (> 150 ton/ha/yr)") %>% pull(2),
-            severe_percentage_t1 = erosion_db_t1 %>% filter(Class == "Severe (> 150 ton/ha/yr)") %>% pull(3),
-            severe_area_t2 = erosion_db_t2 %>% filter(Class == "Severe (> 150 ton/ha/yr)") %>% pull(2),
-            severe_percentage_t2 = erosion_db_t2 %>% filter(Class == "Severe (> 150 ton/ha/yr)") %>% pull(3),
-            erosion_increase = erosion_diff_db %>% filter(Class == "Erosion risk increase") %>% pull(2),
-            erosion_decrease = erosion_diff_db %>% filter(Class == "Erosion risk decrease") %>% pull(2),
-            erosion_stable = erosion_diff_db %>% filter(Class == "No erosion risk changes") %>% pull(2)
+            severe_area_t1 = erosion_db_t1 %>% filter(Class == "Severe (> 150 ton/ha.yr)") %>% pull(2),
+            severe_percentage_t1 = erosion_db_t1 %>% filter(Class == "Severe (> 150 ton/ha.yr)") %>% pull(3),
+            severe_area_t2 = erosion_db_t2 %>% filter(Class == "Severe (> 150 ton/ha.yr)") %>% pull(2),
+            severe_percentage_t2 = erosion_db_t2 %>% filter(Class == "Severe (> 150 ton/ha.yr)") %>% pull(3),
+            erosion_increase = erosion_diff_db %>% filter(Class == "Soil erosion potential increase") %>% pull(2),
+            erosion_decrease = erosion_diff_db %>% filter(Class == "Soil erosion potential decrease") %>% pull(2),
+            erosion_stable = erosion_diff_db %>% filter(Class == "No soil erosion potential changes") %>% pull(2)
           )
           report_params$summary_data <- summary_data
         } else {
@@ -425,6 +433,7 @@ server <- function(input, output, session) {
           # Reclassify erosion rate
           erosion_classified_t1 <- classify(erosion_t1, rcl = rcl_matrix)
           levels(erosion_classified_t1) <- data.frame(id=1:6, category=labels)
+          names(erosion_classified_t1) <- tools::file_path_sans_ext("Soil Erosion Potential")
           
           # Create dataset of erosion estimation
           erosion_db_t1 <- erosion_dataset(erosion_classified = erosion_classified_t1, map_resolution = rv$map_resolution)
@@ -488,8 +497,8 @@ server <- function(input, output, session) {
             highest_erosion_class_name = erosion_db_t1 %>% slice_max(erosion_db_t1[[3]]) %>% pull(Class) %>% as.character(),
             highest_erosion_class_area = max(erosion_db_t1[[2]]),
             highest_erosion_class_percentage = max(erosion_db_t1[[3]]),
-            severe_area = erosion_db_t1 %>% filter(Class == "Severe (> 150 ton/ha/yr)") %>% pull(2),
-            severe_percentage = erosion_db_t1 %>% filter(Class == "Severe (> 150 ton/ha/yr)") %>% pull(3)
+            severe_area = erosion_db_t1 %>% filter(Class == "Severe (> 150 ton/ha.yr)") %>% pull(2),
+            severe_percentage = erosion_db_t1 %>% filter(Class == "Severe (> 150 ton/ha.yr)") %>% pull(3)
           )
           report_params$summary_data <- summary_data
         }
@@ -519,12 +528,6 @@ server <- function(input, output, session) {
         )
         
         rv$report_file <- paste(rv$output_dir, output_file, sep = "/")
-        
-      }, error = function(e) {
-        cat("An error occurred:\n")
-        print(e)
-      }, finally = {
-        cat("Script execution completed.\n")
         
         # Post Analysis
         output$status_messages <- renderText("Analysis completed successfully!")
@@ -576,8 +579,21 @@ server <- function(input, output, session) {
   })
   
   observeEvent(input$returnButton, {
-    js$closeWindow()
-    message("Return to main menu!")
-    # shinyjs::delay(1000, stopApp())
+    shinyalert(
+      title = "Confirmation",
+      text =  "Do you want to return to main menu?",
+      showCancelButton = TRUE,
+      size = "xs",
+      type = "warning",
+      inputId = "alert"
+    )
+  })
+  
+  observeEvent(input$alert, {
+    if(input$alert) {
+      js$closeWindow()
+      message("Return to main menu!")  
+      # shinyjs::delay(1000, stopApp())
+    }
   })
 }

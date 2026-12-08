@@ -1,0 +1,310 @@
+---
+title: "Laporan Modul SCIENDO-Simulate"
+output: 
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
+    theme: united
+    highlight: tango
+    df_print: paged
+params:
+  start_time: NA
+  end_time: NA
+  inputs: NA
+  session_log: NA  
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r load function, include=FALSE, error=TRUE, warning=TRUE, message=TRUE}
+source("../rscript/function_sciendo_simulate.R")
+```
+
+```{r load_library, include=FALSE}
+library(raster)
+library(dplyr)
+library(DT)
+library(kableExtra)
+library(htmltools)
+library(terra)
+library(tidyterra)
+library(ggplot2)
+library(LUMENSR)
+library(readr)
+library(dplyr)
+library(tidyr)
+library(plotly)
+library(scales)
+library(ggthemes)
+library(rlang)
+library(conflicted)
+library(stringr)
+library(sf)
+library(mapview)
+library(leaflet)
+conflict_prefer("layout", "plotly") 
+conflict_prefer("filter", "dplyr")
+conflict_prefer("select", "dplyr") 
+```
+
+<details>
+
+<summary>Klik disini untuk membuka log analisis</summary>
+
+```{r analysis-log, echo=FALSE}
+analysis_log <- tribble(
+  ~Category,                       ~Details,
+  "Analysis Start",                params$start_time,
+  "Analysis End",                  params$end_time,
+  "Input Data and Parameters",     "",
+  "1. Landcover map initial",      params$inputs$lc_t1_path,
+  "2. Planning unit",              params$inputs$zone_path,
+  "3. Land cover lookup table",    params$inputs$lc_lookup_table_path,
+  "4. Raster cube",                params$inputs$ers_path,
+  "5. Transition matrix directory",params$inputs$tm_path,
+  "6. WoE directory",              params$inputs$dcf_path,
+  "Output Workspace",              params$inputs$output_dir,
+  "1. Land use/cover projection maps",               paste0(params$inputs$output_dir, '/landscape.tif'),
+  "2. Land use/cover change lookup table",         paste0(params$inputs$output_dir, '/luc_projection.xlsx'),
+  "3. EGOML Simulation",         paste0(params$inputs$output_dir, '/03_sciendo_simulation.egoml'),
+  "Session Summary",               ""
+) %>% rbind(params$session_log)
+
+analysis_log %>% kbl(caption = "Analysis Log", escape = FALSE) %>%
+  kable_paper("hover", full_width = F )
+```
+
+</details>
+
+# Ringkasan
+
+Hasil simulasi proyeksi perubahan tutupan/penggunaan lahan didasarkan pada masukan iterasi `r params$inputs$rep` dan disimpan sebagai peta raster (GeoTIFF).
+
+# Deskripsi singkat modul
+
+- Modul SCIENDO-Simulate memprediksi bagaimana perubahan tutupan/penggunaan lahan akan terjadi di masa depan berdasarkan kecenderungan perubahan yang diidentifikasi menggunakan SCIENDO-Train. Data yang diperlukan mencakup peta penggunaan/tutupan lahan pada T1 dan T2, matriks probabilitas transisi, serta peta faktor sebagai variabel pemicu (misalnya peta jarak, variabel iklim, dll).
+
+- Tabel acuan perubahan penggunaan/tutupan lahan memberikan gambaran komprehensif mengenai bagaimana kategori penggunaan dan tutupan lahan berubah sepanjang tahun proyeksi.
+
+# Data yang digunakan {.tabset}
+
+## Peta Tutupan/Penggunaan Lahan Awal
+
+```{r Land-Use/Cover Map T1, echo=FALSE, message=FALSE, warning=FALSE}
+lc_lookup_path <- params$inputs$lc_lookup_table_path
+lc_lookup_ext  <- tolower(tools::file_ext(lc_lookup_path))
+
+df_lc <- if (lc_lookup_ext %in% c("xlsx", "xls")) {
+  as.data.frame(openxlsx::read.xlsx(lc_lookup_path))
+} else {
+  read.csv(lc_lookup_path)
+}
+
+# Load landuse for two time periods
+lc_t1 <- params$inputs$lc_t1_path %>% rast() %>%
+  add_legend_to_categorical_raster(., lookup_table = df_lc)
+plot_categorical_raster(lc_t1)
+```
+
+## Peta Unit Perencanaan
+
+```{r planning unit, echo=FALSE, message=FALSE, warning=FALSE}
+zone_rast <- rast(params$inputs$zone_path)
+
+zone <- add_legend_to_categorical_raster(zone_rast, lookup_table = params$inputs$zone_lookup_table)
+
+plot_categorical_raster(zone)
+```
+
+
+## Tabel Referensi Tutupan/Penggunaan Lahan
+
+```{r lut, echo=FALSE, message=FALSE, warning=FALSE}
+# datatable(df_lc)
+render_dt_table(df_lc, caption = "Tabel Referensi Tutupan/Penggunaan Lahan")
+```
+
+# Hasil
+## Peta Proyeksi Perubahan Tutupan/Penggunaan Lahan
+
+```{r lu projected maps, echo=FALSE, message=FALSE, warning=FALSE, out.width='100%'}
+list_luc <- params$inputs$output_dir %>%
+  list.files(full.names = TRUE, pattern = '^landscape\\d+\\.tif$')
+
+lc_tbl_path <- params$inputs$lc_lookup_table_path
+lc_tbl_ext  <- tolower(tools::file_ext(lc_tbl_path))
+all_names   <- c('ID', 'LC', 'ID_Traj', 'Trajectory', 'color_palette')
+
+lc_table <- if (lc_tbl_ext %in% c('xlsx', 'xls')) {
+  as.data.frame(openxlsx::read.xlsx(lc_tbl_path, startRow = 2, colNames = FALSE))
+} else {
+  as.data.frame(readr::read_csv(lc_tbl_path, skip = 1, col_names = FALSE, show_col_types = FALSE))
+}
+names(lc_table) <- all_names[seq_len(ncol(lc_table))]
+
+# Kumpulkan raster temporal: baseline T1 diikuti hasil proyeksi simulasi
+raster_list <- list()
+
+init_yr <- if (!is.null(params$inputs$initial_year) && !is.na(params$inputs$initial_year) && nzchar(as.character(params$inputs$initial_year))) {
+  as.character(params$inputs$initial_year)
+} else {
+  detected_yr <- stringr::str_extract(basename(params$inputs$lc_t1_path), '\\d{4}')
+  if (!is.na(detected_yr) && nzchar(detected_yr)) detected_yr else 'Awal'
+}
+
+if (!is.null(params$inputs$lc_t1_path) && file.exists(params$inputs$lc_t1_path)) {
+  raster_list[[init_yr]] <- terra::rast(params$inputs$lc_t1_path)
+}
+
+if (length(list_luc) > 0) {
+  list_luc <- list_luc[order(as.numeric(stringr::str_extract(basename(list_luc), '\\d+')))]
+  for (f in list_luc) {
+    year <- stringr::str_extract(basename(f), '\\d{4}')
+    if (is.na(year)) year <- stringr::str_extract(basename(f), '\\d+')
+    raster_list[[year]] <- terra::rast(f)
+  }
+}
+
+if (length(raster_list) > 0) {
+  plot_multitemporal_raster_leaflet(
+    raster_list     = raster_list,
+    cat_table       = lc_table,
+    height          = '700px',
+    container_width = '100%',
+    legend_title    = 'Kategori Tutupan Lahan'
+  )
+} else {
+  cat("<p class='text-muted'>Tidak ada peta proyeksi tutupan lahan yang tersedia untuk ditampilkan.</p>")
+}
+```
+
+## Proyeksi Perubahan Tutupan/Penggunaan Lahan pada Tingkat Lanskap
+
+```{r lut change, echo=FALSE, message=FALSE, warning=FALSE}
+# Calculate freq table
+lc_dir <- params$inputs$output_dir
+init_yr <- if (!is.null(params$inputs$initial_year) && !is.na(params$inputs$initial_year) && nzchar(as.character(params$inputs$initial_year))) {
+  as.character(params$inputs$initial_year)
+} else {
+  detected_yr <- stringr::str_extract(basename(params$inputs$lc_t1_path), "\\d{4}")
+  if (!is.na(detected_yr) && nzchar(detected_yr)) detected_yr else "Initial"
+}
+
+lc_freq_table <- multiple_lc_freq_combined(
+  lc_dir,
+  df_lc,
+  PU = "NO",
+  initial_raster = lc_t1,
+  initial_year = init_yr
+)
+
+# Export csv
+ref_subset <- df_lc[, 1:2]
+colnames(ref_subset) <- c("ID", "Landcover")
+
+lc_freq_table_raw <- merge(ref_subset, lc_freq_table, by = "Landcover", all.y = TRUE)
+proj_cols <- setdiff(names(lc_freq_table), "Landcover")
+lc_freq_table_export <- lc_freq_table_raw[, c("ID", "Landcover", proj_cols)]
+lc_freq_table_export <- lc_freq_table_export[order(lc_freq_table_export$ID), ]
+
+openxlsx2::write_xlsx(
+  x = lc_freq_table_export,
+  file = paste0(params$inputs$output_dir, "/luc_projection.xlsx")
+)
+```
+
+### Grafik Luas Tutupan/Penggunaan Lahan Terproyeksi
+```{r Stacked Area Chart, echo=FALSE, message=FALSE, warning=FALSE}
+plot_interactive_stacked_area(lc_freq_table_export, cat_table = df_lc)
+```
+
+### Tabel Proyeksi Luas Tutupan/Penggunaan Lahan
+```{r Projected LULCC Table, echo=FALSE, message=FALSE, warning=FALSE}
+DT::datatable(
+  lc_freq_table, 
+  extensions = c('Buttons', 'Responsive'),
+  caption = "Tabel Proyeksi Luas Tutupan/Penggunaan Lahan",
+  options = list(
+    dom = 'Blfrtip',
+    buttons = list(
+      list(extend = "copy", className = "btn btn-light btn-sm"),
+      list(extend = "csv",  className = "btn btn-light btn-sm"),
+      list(extend = "excel",className = "btn btn-light btn-sm")
+      )
+  )
+  ) %>%
+# render_dt_table(lc_freq_table, caption = "Tabel Proyeksi Luas Tutupan/Penggunaan Lahan") %>%
+  DT::formatRound(columns = which(sapply(lc_freq_table, is.numeric)), digits = 1)
+```
+
+## Tabel Proyeksi Perubahan Tutupan/Penggunaan Lahan pada Tingkat Unit Perencanaan {.tabset}
+
+```{r child_document, echo=FALSE, message=FALSE, warning=FALSE, fig.keep='all', results='asis'}
+all_freq_pu_list <- multiple_lc_freq_combined(lc_dir, df_lc, PU = "YES", zone = zone, split = "YES", initial_raster = lc_t1, initial_year = init_yr)
+zone_df <- params$inputs$zone_lookup_table
+
+# create expandable sections for each zone
+src <- lapply(seq_len(nrow(zone_df)), function(i) {
+  label <- zone_df$PU[[i]]
+  
+  knitr::knit_expand(text = c(
+    "",
+    "<details style='margin-bottom: 20px; border: 1px solid #ddd; border-radius: 5px; padding: 10px;'>",
+    "<summary style='font-weight: bold; font-size: 1.1em; cursor: pointer; padding: 10px; background-color: #f8f9fa; border-radius: 3px; margin: -10px -10px 15px -10px;'>{{label}}</summary>",
+    "",
+    "```{r zone_{{i}}_table, echo=FALSE}",
+    "lc_proj_table <- all_freq_pu_list[[paste0('PU_', '{{label}}')]]",
+    "if (!is.null(lc_proj_table) && nrow(lc_proj_table) > 0) {",
+    "  year_columns <- colnames(lc_proj_table)[-1]",
+    "  ",
+    "  if (length(year_columns) > 0) {",
+    "    years_text <- paste('for years', paste(year_columns, collapse = ', '))",
+    "  } else {",
+    "    years_text <- ''",
+    "  }",
+    "  ",
+    "  DT::datatable(",
+    "    lc_proj_table,",
+    "    extensions = c('Buttons', 'Responsive'),",
+    "    caption = htmltools::tags$caption(",
+    "      style = 'caption-side: top; text-align: center; color:black; font-size:1.2em;',",
+    "      paste('Proyeksi Tutupan/Penggunaan Lahan di {{label}}', years_text)",
+    "    ),", 
+    "    rownames = FALSE,",
+    "    options = list(",
+    "      dom = 'Blfrtip',",
+    "      pageLength = nrow(lc_proj_table),",
+    "      autoWidth = FALSE,",
+    "      scrollX = TRUE,",
+    "      columnDefs = list(list(width = '100%', targets = '_all')),",
+    "      buttons = list(",
+    "        list(extend = 'copy', className = 'btn btn-light btn-sm'),",
+    "        list(extend = 'csv',  className = 'btn btn-light btn-sm'),",
+    "        list(extend = 'excel',className = 'btn btn-light btn-sm')",
+    "        )",
+    "    )",
+    "  ) %>%",
+    "  DT::formatRound(columns = which(sapply(lc_proj_table, is.numeric)), digits = 1)",
+    "} else {",
+    "  cat('<div style=\"text-align: center; margin: 20px; color: #666;\">No data available for this zone.</div>')",
+    "}",
+    "```",
+    "",
+    "</details>",
+    ""
+  ), i = i, label = label)
+})
+
+res <- knitr::knit_child(text = unlist(src), quiet = TRUE)
+cat(res, sep = '\n')
+```
+
+
+------------------------------------------------------------------------
+
+<!-- Mandatory closing statement for all module -->
+
+<font size="1"> LUMENS adalah perangkat lunak gratis dan disediakan TANPA GARANSI APAPUN. Pengguna bertanggung jawab penuh atas setiap produk yang dihasilkan. Hasil sangat bergantung pada kualitas data yang digunakan ("garbage in, garbage out") dan dapat bervariasi atau sensitif terhadap parameter yang digunakan. Harap laporkan setiap masalah yang ditemui saat menggunakan LUMENS sebagai [a GitHub issue](https://github.com/icraf-indonesia/lumens-shiny/issues). Umpan balik dan pertanyaan dipersilakan [Contact Us URL]. </font size>

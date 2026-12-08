@@ -7,14 +7,16 @@ output:
     number_sections: true
     theme: united
     highlight: tango
-    df_print: kable
+    df_print: paged
 params:
   start_time: NA
   end_time: NA
   inputs: NA
   rc_path: NA
+  woe_report_path: NA
   rc_egoml_path: NA
   woe_egoml_path: NA
+  woe_list: NA
   session_log: NA  
 ---
 
@@ -22,27 +24,38 @@ params:
 knitr::opts_chunk$set(echo = TRUE)
 ```
 
-
 ```{r load function, include=FALSE, error=TRUE, warning=TRUE, message=TRUE}
 source("../rscript/function_sciendo_train.R")
+substrRight <- function(x, n){
+  substr(x, nchar(x)-n+1, nchar(x))
+}
 ```
 
 ```{r load_library, include=FALSE}
-install_load(
-  "raster",
-  "dplyr",
-  "DT",
-  "kableExtra",
-  "htmltools"
-)
-if (!("LUMENSR" %in% rownames(installed.packages()))) {
-  install_github("icraf-indonesia/LUMENSR", force = T)
-  do.call("library", list("LUMENSR"))
-}
+library(raster)
+library(dplyr)
+library(DT)
+library(sf)
+library(rmarkdown)
+library(kableExtra)
+library(htmltools)
+library(ggplot2)
+library(terra)
+library(tidyterra)
 library(LUMENSR)
+library(knitr)
+library(corrplot)
+library(usdm)
+if ("conflicted" %in% loadedNamespaces()) {
+  conflicted::conflict_prefer("intersect", "base", quiet = TRUE)
+  conflicted::conflict_prefer("filter", "dplyr", quiet = TRUE)
+  conflicted::conflict_prefer("select", "dplyr", quiet = TRUE)
+}
 ```
 
-<details><summary>Click here for Analysis Log</summary>
+<details>
+
+<summary>Click here for Analysis Log</summary>
 
 ```{r analysis-log, echo=FALSE}
 analysis_log <- tribble(
@@ -53,13 +66,15 @@ analysis_log <- tribble(
   "1. Landcover map at T1",       params$inputs$lc_t1_path,
   "2. Landcover map at T2",       params$inputs$lc_t2_path,
   "3. Planning unit",             params$inputs$zone_path,
-  "4. Year of T1",                as.character(params$p1),
-  "5. Year of T2",                as.character(params$p2),
+  "4. Year of T1",                as.character(params$inputs$year1),
+  "5. Year of T2",                as.character(params$inputs$year2),
   "6. Land cover lookup table",   params$inputs$lc_lookup_table_path,
+  "7. Directory of predictor maps ", params$inputs$factor_path,
   "Output Workspace",             params$inputs$output_dir,
-  "1. Raster Cube",               params$inputs$rc_path,
-  "2. EGOML Raster Cube",         params$inputs$rc_egoml_path,
-  "3. EGOML Weight of Evidence",  params$inputs$woe_egoml_path,
+  "1. Raster Cube",               params$rc_path,
+  "2. Directory of Weight of Evidence Report",               params$woe_report_path,
+  "3. EGOML Raster Cube",         params$rc_egoml_path,
+  "4. EGOML Weight of Evidence",  params$woe_egoml_path,
   "Session Summary",              ""
 ) %>% rbind(params$session_log)
 
@@ -71,51 +86,250 @@ analysis_log %>% kbl(caption = "Analysis Log", escape = FALSE) %>%
 
 # Summary
 
-```{r input-data, echo=FALSE, message=FALSE, warning=FALSE}
+This report presents the results of an analysis based on the provided maps and lookup table.
 
+```{r read period, echo=FALSE, message=FALSE, warning=FALSE}
+x <- params$inputs$zone_path
+period <- as.numeric(params$inputs$year2) - as.numeric(params$inputs$year1)
 ```
 
-This report presents the results of an analysis based on the provided maps and lookup table.
+
+```{r read zone, echo=FALSE, message=FALSE, warning=FALSE}
+if(substrRight(x, 3) == "tif"){
+  df_pu <- params$inputs$z_lookup_table %>%
+    dplyr::rename(ID_PU = 1, PU = 2)
+  len <- nrow(df_pu)
+  zone_rst <- x %>% raster()
+  zone <- zone_rst %>% terra::rast() %>%
+    add_legend_to_categorical_raster(., lookup_table = df_pu)
+} else {
+  zone_sf <- x %>% st_read(quiet = TRUE)
+  zone <- zone_sf %>% rasterise_multipolygon(raster_res = c(100, 100), field = "IDS")
+  df_pu <- data.frame(ID_PU = zone_sf[[1]], PU = zone_sf[[2]])
+  len <- nrow(df_pu)
+  zone_rst <- zone %>% raster()
+  zone <- zone_rst %>% terra::rast() %>%
+    add_legend_to_categorical_raster(., lookup_table = df_pu)
+}
+```
+
+
+```{r read land cover, echo=FALSE, message=FALSE, warning=FALSE}
+lc_t1 <- params$inputs$lc_t1_path %>% raster() %>% spatial_sync_raster(zone_rst)
+lc_t2 <- params$inputs$lc_t2_path %>% raster() %>% spatial_sync_raster(zone_rst)
+
+df_lc <- read.csv(params$input$lc_lookup_table_path)
+
+#=Load landuse for two time periods
+lc_t1 <- lc_t1 %>% terra::rast() %>%
+  add_legend_to_categorical_raster(., lookup_table = df_lc, year = as.numeric(params$inputs$year1))
+lc_t2 <- lc_t2 %>% terra::rast() %>%
+  add_legend_to_categorical_raster(., lookup_table = df_lc, year = as.numeric(params$inputs$year2))
+```
 
 
 # Module brief description
 
-- SCIENDO-Train describes the estimation of carbon stock for various land use types in a region using Stock Difference method, where the dynamics of carbon stock are based on the amount of carbon stock at two different points in time.
+- SCIENDO-Train systematically collects crucial data that represents both the initial and final conditions of a given region. This includes various predictor maps, which serve as explanatory variables, providing context and insights into the changes observed over time. By establishing these data points, SCIENDO-Train creates a comprehensive framework for understanding the dynamics of the region.
+
+- The raster cube is an integrated collection of predictor maps that captures significant geographic features of the area. This includes maps indicating distance to key landmarks, elevation levels that affect climate and ecosystem dynamics, and various environmental conditions, such as land use and vegetation cover. These predictor maps are essential for analyzing spatial relationships and understanding how different elements interact within the region.
+
+- To calculate the probability of the weight of evidence, a comparative analysis of all collected data values is performed. This involves assessing the relationships and variations among the predictor maps and their influence on the observed conditions. 
 
 
 # Input data {.tabset}
 
-## Land-Use/Cover Map in `r params$inputs$p1`
+## Land-Use/Cover Map {.tabset}
+
+### Land-Use/Cover Map in `r params$inputs$year1`
 
 ```{r Land-Use/Cover Map T1, echo=FALSE, message=FALSE, warning=FALSE}
-
+plot_categorical_raster(lc_t1)
 ```
 
-## Land-Use/Cover Map in `r params$inputs$$p2`
+### Land-Use/Cover Map in `r params$inputs$year2`
 
 ```{r Land-Use/Cover Map T2, echo=FALSE, message=FALSE, warning=FALSE}
-
+plot_categorical_raster(lc_t2)
 ```
 
-## Planning Unit
+## Predictor Maps {.tabset}
+
+```{r plot factor, echo=FALSE, fig.keep='all', results='asis'}
+factor_path <- params$inputs$factor_path 
+listFactors <- factor_path %>% list.files(full.names = TRUE, pattern = ".tif$") %>%
+  data.frame(file = ., select = 1)
+
+factors <- as.character(listFactors$file)
+nFactors <- length(factors)
+
+aliasFactor<-NULL
+for (a in 1:nFactors) {
+  temp <- substr(basename(factors[a]), 1, nchar(basename(factors[a])) - 4)
+  cat("### ", temp, "\n\n")
+  cat(
+    knitr::knit_child(
+      text = c(
+        "```{r}",
+        "#| echo: false",
+        "factors[a] %>% rast() %>% plot()",
+        "```"
+      ), quiet = TRUE
+    ), sep = "\n"
+  )
+  cat('\n')
+}
+```
+
+## Planning Unit Map
 
 ```{r Planning Unit, echo=FALSE, message=FALSE, warning=FALSE}
-
-```
-
-## Carbon Stock Lookup Table
-
-The carbon stock being considered is time-averaged above ground carbon stock.
-
-```{r Carbon Stock Lookup Table, echo=FALSE}
-
+plot_categorical_raster(zone)
 ```
 
 # Results
 
-## 
+## Multicollinearity of Predictors {.tabset}
 
+### Variance Inflation Factor (VIF)
+```{r vif, echo=FALSE, message=FALSE, warning=FALSE, fig.show='hide', results='asis'}
+collinearity <- tryCatch({
+  analyze_multicollinearity(factor_path, verbose = FALSE)
+}, error = function(e) {
+  warning("Multicollinearity analysis failed: ", e$message)
+  NULL
+})
 
+if (!is.null(collinearity$zero_variance_vars) && length(collinearity$zero_variance_vars) > 0) {
+  cat(paste0("\n> **Note:** The following variables were excluded from multicollinearity analysis due to zero variance (constant values): **", 
+             paste(collinearity$zero_variance_vars, collapse = ", "), "**.\n\n"))
+}
+
+if (!is.null(collinearity$vif_table) && nrow(collinearity$vif_table) > 0) {
+  DT::datatable(collinearity$vif_table)
+} else {
+  cat("_Insufficient data to compute VIF table._\n")
+}
+```
+
+### Matrix of Collinearity
+```{r corrplot, echo=FALSE, message=FALSE, warning=FALSE, fig.width=7, fig.height=7, out.width='75%', fig.align='center'}
+if (!is.null(collinearity$correlation_matrix)) {
+  graphics::par(mfrow = c(1, 1))
+  n_vars <- ncol(collinearity$correlation_matrix)
+  tl_size <- if (n_vars <= 6) 0.85 else if (n_vars <= 10) 0.75 else if (n_vars <= 15) 0.65 else 0.5
+  num_size <- if (n_vars <= 6) 0.8 else if (n_vars <= 10) 0.7 else if (n_vars <= 15) 0.55 else 0.4
+  corrplot::corrplot(
+    collinearity$correlation_matrix,
+    method = "color",
+    type = "full",
+    order = "hclust",
+    tl.cex = tl_size,
+    tl.col = "black",
+    tl.srt = 45,
+    mar = c(0, 0, 1, 0),
+    addCoef.col = "black",
+    number.cex = num_size,
+    diag = TRUE
+  )
+} else if (!is.null(collinearity$correlation_plot)) {
+  graphics::par(mfrow = c(1, 1))
+  collinearity$correlation_plot
+} else {
+  cat("_Collinearity matrix cannot be displayed._\n")
+}
+```
+
+## Weight of Evidence Report
+
+```{r setup_result, echo=FALSE, message=FALSE, warning=FALSE}
+# Calculate weighted means for each PU
+weighted_means_list <- list()
+woe <- params$woe_list
+pu_keys <- grep("^pu\\d{3}$", names(woe), value = TRUE)
+
+for (key in pu_keys) {
+  woe_data <- woe[[key]]$report
+  if (!is.null(woe_data) &&
+      all(c("Significant", "Weight_Coefficient", "Executed_Transitions", 
+           "Transition", "Variable.") %in% names(woe_data))) {
+    
+    weighted_means <- woe_data %>%
+      dplyr::filter(Significant == "yes") %>%
+      dplyr::group_by(Transition, Variable.) %>%
+      dplyr::summarize(
+        Weighted_Mean = round(stats::weighted.mean(
+          Weight_Coefficient,
+          Executed_Transitions,
+          na.rm = TRUE
+        ), 4),
+        .groups = "drop"
+      )
+    weighted_means_list[[key]] <- weighted_means
+  }
+}
+```
+
+```{r create expandable woe sections, echo=FALSE, results='asis'}
+pu_name_mapping <- as.list(setNames(as.character(df_pu$PU), paste0("pu", sprintf("%03d", as.numeric(df_pu$ID_PU)))))
+valid_pu_keys <- base::intersect(names(weighted_means_list), names(pu_name_mapping))
+
+# create expandable sections 
+src <- lapply(valid_pu_keys, function(pu_key) {
+  descriptive_name <- pu_name_mapping[[pu_key]]
+  if (is.null(descriptive_name) || is.na(descriptive_name) || descriptive_name == "") {
+    return(NULL)
+  }
+  knitr::knit_expand(text = c(
+    "",
+    "<details style='margin-bottom: 20px; border: 1px solid #ddd; border-radius: 5px; padding: 10px;'>",
+    "<summary style='font-weight: bold; font-size: 1.1em; cursor: pointer; padding: 10px; background-color: #f8f9fa; border-radius: 3px; margin: -10px -10px 15px -10px;'>{{descriptive_name}}</summary>",
+    "",
+    "```{r {{pu_key}}_table, echo=FALSE}",
+    "current_table <- weighted_means_list[['{{pu_key}}']]",
+    "if (nrow(current_table) > 0) {",
+    "  DT::datatable(",
+    "    current_table,",
+    "    caption = htmltools::tags$caption(",
+    "      style = 'caption-side: top; text-align: center; color:black; font-size:1.2em;',",
+    "      'Significant Weighted Means'",
+    "    ),",
+    "    rownames = FALSE,",
+    "    filter = 'top',",
+    "    options = list(",
+    "      pageLength = 10,",
+    "      autoWidth = TRUE,",
+    "      scrollX = TRUE,",
+    "      dom = 'Bfrtip',",
+    "       buttons = list(",
+    "        list(extend = 'copy', className = 'btn btn-light btn-sm'),",
+    "        list(extend = 'csv',  className = 'btn btn-light btn-sm'),",
+    "        list(extend = 'excel',className = 'btn btn-light btn-sm')",
+    "       )",
+    "    )",
+    "  )",
+    "} else {",
+    "  htmltools::tags$div(",
+    "    style = 'padding: 12px 16px; margin: 10px 0; background-color: #f8f9fa; border-left: 4px solid #6c757d; border-radius: 4px; color: #495057;',",
+    "    htmltools::tags$strong('No significant Weight of Evidence (WoE) relationships were identified for this planning unit.'),",
+    "    htmltools::tags$p(",
+    "      style = 'margin: 6px 0 0 0; font-size: 0.95em; color: #6c757d;',",
+    "      'This typically occurs when there are too few land cover transitions in this unit or none show a statistically significant association with the predictor variables.'",
+    "    )",
+    "  )",
+    "}",
+    "```",
+    "",
+    "</details>",
+    ""
+  ), pu_key = pu_key, descriptive_name = descriptive_name)
+})
+
+if (length(unlist(src)) > 0) {
+  res <- knitr::knit_child(text = unlist(src), quiet = TRUE)
+  cat(res, sep = '\n')
+}
+```
 ------------------------------------------------------------------------
 
 <!-- Mandatory closing statement for all module -->

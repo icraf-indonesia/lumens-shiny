@@ -1,0 +1,797 @@
+---
+title: "Laporan Analisis Profitabilitas"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
+    df_print: kable
+params:
+  session_log: NA
+  start_time: NA
+  end_time: NA
+  total_table: NA
+  npv1_table: NA
+  npv2_table: NA
+  deltaNPV_table: NA
+  npv1_chart: NA
+  npv2_chart: NA
+  deltaNPV_chart: NA
+  npv1_map: NA
+  npv2_map: NA
+  deltaNPV_map: NA
+  LULCT1: NA
+  LULCT2: NA
+  PU: NA
+  map1_file_path: null
+  map2_file_path: null
+  pu_file_path: null
+  npv_file_path: null
+  cstock_table_path: null
+  pu_table_path: null
+  year1: null
+  year2: null
+  eae_year: null
+  pu_outputs: null
+  currency: null
+  abatement_main_plot: null
+  emission_plot : null
+  sequestration_plot : null
+  abatement_pu_plots: null
+  output_dir: null
+  has_cstock: false
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE)
+library(knitr)
+library(kableExtra)
+library(tidyr)
+library(pkgdown)
+library(ggplot2)
+library(htmlwidgets)
+library(DT)
+library(scales)
+library(leaflet)
+library(mapview)
+library(dplyr)
+library(LUMENSR)
+library(glue)
+
+mapviewOptions(
+  basemaps = c("Esri.WorldImagery",
+               "Esri.WorldGrayCanvas",
+               "Esri.WorldTopoMap",
+               "OpenStreetMap")
+)
+```
+
+<details><summary>Klik di sini untuk Log Analisis</summary>
+
+```{r analysis-log, echo=FALSE}
+
+analysis_log <- tribble(
+  ~Category,                   ~Details,
+  "Waktu Mulai Analisis",        params$start_time,
+  "Waktu Selesai Analisis",      params$end_time,
+  "Data Input dan Parameter", "",
+  "Tutupan Lahan (T1)",      params$map1_file_path,
+  "Tutupan Lahan (T2)",   params$map2_file_path,
+  "Data Profitabilitas",   params$npv_file_path,
+  "Tahun Tabel Profitabilitas", as.character(params$eae_year),
+  "Peta Unit Perencanaan",   params$pu_file_path,
+  "Data Unit Perencanaan",   params$pu_table_path,
+  "Tahun 1", as.character(params$year1),
+  "Tahun 2", as.character(params$year2),
+  "Kelas Tutupan Lahan NoData", as.character(params$raster_nodata),
+  "File Output", "",
+  "Direktori Output",      paste0(getwd(), " | ", params$output_dir),
+  "Ringkasan Sesi", "",
+) %>% rbind(format_session_info_table())
+
+analysis_log %>% kbl(caption = "Analysis Log", escape = FALSE) %>%
+  kable_paper("hover", full_width = F )
+```
+</details>
+
+# Pendahuluan
+
+Laporan ini menyajikan hasil Analisis Profitabilitas dan Trade-off berdasarkan skenario perubahan penggunaan lahan. Analisis menilai keuntungan finansial setiap tutupan lahan, lalu membandingkannya dengan perubahan stok karbon yang menyertai transisi lahan. Dengan cara ini, laporan menunjukkan apakah suatu perubahan lahan menguntungkan secara ekonomi, merugikan secara ekonomi, atau saling bertukar (trade-off) dengan penurunan emisi.
+Analisis dilakukan dalam tiga tahap:
+
+1.	**Profitabilitas**. Keuntungan setiap tutupan lahan dihitung sebagai Equal Annual Equivalent (EAE, `r params$currency`/ha/tahun), yaitu nilai tahunan ekuivalen dari Net Present Value (NPV). Selisih EAE antara dua periode (ΔEAE) menunjukkan perubahan profitabilitas akibat perubahan lahan.
+
+2.	**Emisi dan sekuestrasi**. Selisih stok karbon antara tutupan lahan awal (T1) dan akhir (T2) dikonversi menjadi emisi atau sekuestrasi CO₂-eq (faktor 3,67).
+
+3.	**Trade-off melalui abatement cost**. Abatement cost (biaya pengurangan emisi, `r params$currency`/tahun per ton CO₂-eq) menyatakan keuntungan yang dikorbankan untuk menurunkan satu ton CO₂-eq. Interpretasi dan perbandingan dengan harga karbon perlu memperhatikan periode dan satuan yang digunakan.
+
+# Data yang Digunakan {.tabset}
+
+## Peta Tutupan/Penggunaan Lahan pada `r params$year1`
+
+```{r Land-Use/Cover Map T1, echo=FALSE, message=FALSE, warning=FALSE}
+fill_scale <- ggplot2::scale_fill_manual(
+  values = c(
+    "#4E79A7", "#F28E2B", "#E15759", "#76B7B2", "#59A14F",
+    "#EDC948", "#B07AA1", "#FF9DA7", "#9C755F", "#BAB0AC",
+    "#86BCB6", "#FFB84D", "#A5C1DC", "#D37295", "#C4AD66",
+    "#7B8D8E", "#B17B62", "#8CD17D", "#DE9D9C", "#5A5A5A",
+    "#A0A0A0", "#D7B5A6", "#6D9EEB", "#E69F00", "#56B4E9",
+    "#009E73", "#F0E442", "#0072B2", "#D55E00", "#CC79A7",
+    "#999999", "#E51E10", "#FF7F00", "#FFFF33", "#A65628",
+    "#F781BF", "#999933", "#8DD3C7", "#FFFFB3", "#BEBADA",
+    "#FB8072", "#80B1D3", "#FDB462", "#B3DE69", "#FCCDE5",
+    "#D9D9D9", "#BC80BD", "#CCEBC5", "#FFED6F", "#E41A1C"
+  ),
+  na.value = "white",
+  name = "Tutupan Lahan",
+  labels = function(x) stringr::str_wrap(x, width = 20)
+)
+
+lc1_map <- ggplot() +
+  tidyterra::geom_spatraster(data = params$LULCT1) +
+  fill_scale +
+  guides(fill = guide_legend(ncol = 2, byrow = TRUE)) +
+  theme_bw() +
+  theme(
+    axis.title = element_blank(),
+    panel.grid = element_blank(),
+    legend.title = element_text(size = 8, face = "bold"),
+    legend.text = element_text(size = 6),
+    legend.key.height = unit(0.5, "cm"),
+    legend.key.width = unit(0.4, "cm"),
+    legend.position = "right",
+    legend.justification = c(0, 0.5),
+    legend.box.margin = margin(0, 0, 0, 0),
+    legend.background = element_rect(fill = "lightgrey"),
+    plot.title = element_text(hjust = 0.5, face = "bold")
+  )
+
+lc1_map
+```
+
+## Peta Tutupan/Penggunaan Lahan pada `r params$year2`
+
+```{r Land-Use/Cover Map T2, echo=FALSE, message=FALSE, warning=FALSE}
+fill_scale <- ggplot2::scale_fill_manual(
+  values = c(
+    "#4E79A7", "#F28E2B", "#E15759", "#76B7B2", "#59A14F",
+    "#EDC948", "#B07AA1", "#FF9DA7", "#9C755F", "#BAB0AC",
+    "#86BCB6", "#FFB84D", "#A5C1DC", "#D37295", "#C4AD66",
+    "#7B8D8E", "#B17B62", "#8CD17D", "#DE9D9C", "#5A5A5A",
+    "#A0A0A0", "#D7B5A6", "#6D9EEB", "#E69F00", "#56B4E9",
+    "#009E73", "#F0E442", "#0072B2", "#D55E00", "#CC79A7",
+    "#999999", "#E51E10", "#FF7F00", "#FFFF33", "#A65628",
+    "#F781BF", "#999933", "#8DD3C7", "#FFFFB3", "#BEBADA",
+    "#FB8072", "#80B1D3", "#FDB462", "#B3DE69", "#FCCDE5",
+    "#D9D9D9", "#BC80BD", "#CCEBC5", "#FFED6F", "#E41A1C"
+  ),
+  na.value = "white",
+  name = "Tutupan Lahan",
+  labels = function(x) stringr::str_wrap(x, width = 20)
+)
+
+lc2_map <- ggplot() +
+  tidyterra::geom_spatraster(data = params$LULCT2) +
+  fill_scale +
+  guides(fill = guide_legend(ncol = 2, byrow = TRUE)) +
+  theme_bw() +
+  theme(
+    axis.title = element_blank(),
+    panel.grid = element_blank(),
+    legend.title = element_text(size = 8, face = "bold"),
+    legend.text = element_text(size = 6),
+    legend.key.height = unit(0.5, "cm"),
+    legend.key.width = unit(0.4, "cm"),
+    legend.position = "right",
+    legend.justification = c(0, 0.5),
+    legend.box.margin = margin(0, 0, 0, 0),
+    legend.background = element_rect(fill = "lightgrey"),
+    plot.title = element_text(hjust = 0.5, face = "bold")
+  )
+
+lc2_map
+```
+
+## Peta Unit Perencanaan
+
+```{r Planning Unit, echo=FALSE, message=FALSE, warning=FALSE}
+fill_scale <- ggplot2::scale_fill_manual(
+  values = c(
+    "#4E79A7", "#F28E2B", "#E15759", "#76B7B2", "#59A14F",
+    "#EDC948", "#B07AA1", "#FF9DA7", "#9C755F", "#BAB0AC",
+    "#86BCB6", "#FFB84D", "#A5C1DC", "#D37295", "#C4AD66",
+    "#7B8D8E", "#B17B62", "#8CD17D", "#DE9D9C", "#5A5A5A",
+    "#A0A0A0", "#D7B5A6", "#6D9EEB", "#E69F00", "#56B4E9",
+    "#009E73", "#F0E442", "#0072B2", "#D55E00", "#CC79A7",
+    "#999999", "#E51E10", "#FF7F00", "#FFFF33", "#A65628",
+    "#F781BF", "#999933", "#8DD3C7", "#FFFFB3", "#BEBADA",
+    "#FB8072", "#80B1D3", "#FDB462", "#B3DE69", "#FCCDE5",
+    "#D9D9D9", "#BC80BD", "#CCEBC5", "#FFED6F", "#E41A1C"
+  ),
+  na.value = "white",
+  name = "Unit Perencanaan",
+  labels = function(x) stringr::str_wrap(x, width = 20)
+)
+
+pu_map <- ggplot() +
+  tidyterra::geom_spatraster(data = params$PU) +
+  fill_scale +
+  guides(fill = guide_legend(ncol = 2, byrow = TRUE)) +
+  theme_bw() +
+  theme(
+    axis.title = element_blank(),
+    panel.grid = element_blank(),
+    legend.title = element_text(size = 8, face = "bold"),
+    legend.text = element_text(size = 6, lineheight = 0.9),
+    legend.key.height = unit(0.5, "cm"),
+    legend.key.width = unit(0.4, "cm"),
+    legend.position = "right",
+    legend.justification = c(0, 0.5),
+    legend.box.margin = margin(0, 0, 0, 0),
+    legend.background = element_rect(fill = "lightgrey"),
+    plot.title = element_text(hjust = 0.5, face = "bold")
+  )
+
+pu_map
+```
+
+```{r pu-lookup-title, echo=FALSE, results='asis'}
+if (!is.null(params$pu_table_path) && file.exists(params$pu_table_path)) {
+  cat("## Tabel Acuan Unit Perencanaan\n\n")
+}
+```
+
+```{r pu-lookup-table, echo=FALSE, message=FALSE, warning=FALSE}
+if (!is.null(params$pu_table_path) && file.exists(params$pu_table_path)) {
+  datatable(
+    read_lookup_file(params$pu_table_path),
+    extensions = c('Buttons', 'Responsive'),
+    rownames = FALSE,
+    options = list(
+      paging = TRUE,
+      searching = TRUE,
+      fixedColumns = TRUE,
+      autoWidth = TRUE,
+      ordering = TRUE,
+      dom = 'Blfrtip',
+      buttons = list(
+        list(extend = "copy",  className = "btn btn-light btn-sm"),
+        list(extend = "csv",   className = "btn btn-light btn-sm"),
+        list(extend = "excel", className = "btn btn-light btn-sm")
+      )
+    ),
+    class = "display stripe hover"
+  )
+}
+```
+
+## Tabel Acuan `r if(params$has_cstock) "EAE dan Karbon" else "EAE"`
+
+```{r, echo=FALSE, results='asis'}
+if (params$has_cstock) {
+  cat("Tabel berikut menampilkan nilai EAE dan emisi karbon untuk setiap hektare lahan pada setiap tutupan lahan yang ada.\n")
+} else {
+  cat("Tabel berikut menampilkan nilai EAE untuk setiap hektare lahan pada setiap tutupan lahan yang ada.\n")
+}
+```
+
+```{r NPV Lookup Table, echo=FALSE, message=FALSE, warning=FALSE}
+npv_tbl <- read_lookup_file(params$npv_file_path) |>
+  dplyr::select(LC, EAE)
+
+# CEK APAKAH ADA FILE KARBON
+if (params$has_cstock) {
+
+  # Baca karbon secara general:
+  # Ambil kolom 1 (ID), kolom 2 (LC), dan kolom 3 (apapun namanya)
+  carbon_raw <- read_lookup_file(params$cstock_table_path)
+
+  if (ncol(carbon_raw) < 3) {
+  stop("File tabel karbon harus memiliki minimal 3 kolom: ID, LC, dan Nilai Karbon.")
+}
+
+  carbon_tbl <- carbon_raw |>
+    # Ambil 3 kolom pertama, lalu rename kolom ke-3 menjadi "CARBON"
+    dplyr::select(ID = 1, LC = 2, CARBON = 3)
+
+  npv_carbon_tbl <- npv_tbl |>
+    dplyr::left_join(carbon_tbl, by = "LC") |>
+    dplyr::mutate(
+      CARBON = as.numeric(CARBON)
+    ) |>
+    dplyr::rename(
+      `Tutupan Lahan` = LC,
+      !!glue("EAE ({params$currency}/Ha/tahun)") := EAE,
+      `Karbon (ton C/ha)` = CARBON
+    )
+
+} else {
+
+  # Jika tidak ada file karbon: Hanya tampilkan tabel EAE
+  npv_carbon_tbl <- npv_tbl |>
+    dplyr::rename(
+      `Tutupan Lahan` = LC,
+      !!glue("EAE ({params$currency}/Ha/tahun)") := EAE
+    )
+}
+
+# Format angka dan tampilkan datatable
+npv_carbon_tbl %>%
+  dplyr::mutate(
+    dplyr::across(where(is.numeric), easy_to_read_numbers)
+  ) %>%
+  datatable(
+    extensions = c('Buttons', 'Responsive'),
+    rownames = FALSE,
+    options = list(
+      paging = TRUE,
+      searching = TRUE,
+      fixedColumns = TRUE,
+      autoWidth = TRUE,
+      ordering = TRUE,
+      dom = 'Blfrtip',
+      buttons = list(
+        list(extend = "copy",  className = "btn btn-light btn-sm"),
+        list(extend = "csv",   className = "btn btn-light btn-sm"),
+        list(extend = "excel", className = "btn btn-light btn-sm")
+      )
+    ),
+    class = "display stripe hover"
+  )
+```
+
+# Hasil Analisis
+
+## Ringkasan Keuntungan Usaha Tani
+
+```{r, echo=FALSE, warning=FALSE, message=FALSE}
+# Menghitung total luasan T1 dan T2
+total_luas_area  <- sum(params$npv1_table$Total_Ha1, na.rm = TRUE)
+
+# Menghitung total keuntungan T1 dan T2
+total_untung_t1 <- sum(params$npv1_table$Total_NPV1, na.rm = TRUE)
+total_untung_t2 <- sum(params$npv2_table$Total_NPV2, na.rm = TRUE)
+```
+
+Tabel ini menampilkan nilai ∆EAE (selisih EAE) dan total EAE untuk seluruh **tutupan lahan pada tahun satu `r params$year1` (T1) dan tahun kedua `r params$year2` (T2) di area seluas `r scales::label_comma()(total_luas_area )` Ha**. Tutupan lahan tanpa nilai komersial (hutan, semak, padang rumput, lahan terbuka, air) diberi EAE = 0. Nilai 0 berarti tidak ada keuntungan komersial yang dicatat, bukan tidak ada manfaat.
+
+```{r, echo=FALSE, warning=FALSE, message=FALSE}
+params$total_table %>%
+  as.data.frame() %>%
+  dplyr::mutate(dplyr::across(where(is.numeric), scales::label_comma())) %>%
+  DT::datatable()
+```
+
+Tabel ini mengakomodir informasi jika terdapat perubahan luasan lahan pada setiap tutupan lahan diantara T1 (`r params$year1`) dengan T2 (`r params$year2`). Perubahan luasan lahan tersebut mempengaruhi besaran total EAE. Nilai EAE untuk kedua peta menggunakan tabel profitabilitas yang disediakan untuk tahun `r params$eae_year`. Perbedaan luasan setiap tutupan lahan antara T1 dan T2 disajikan pada tabel dibawah ini:
+
+```{r, echo=FALSE, warning=FALSE, message=FALSE}
+eae_area_summary <- params$npv1_table %>%
+  rename(LC = LC1) %>%
+  full_join(
+    params$npv2_table %>%
+      rename(LC = LC2),
+    by = "LC"
+  ) %>%
+  arrange(LC)
+
+eae_area_summary %>%
+  mutate(
+    across(where(is.numeric), easy_to_read_numbers)
+  ) %>%
+  rename(
+    `Tutupan Lahan` = LC,
+    !!glue::glue("Keuntungan Usaha Tani T1 ({params$currency}/tahun)") := Total_NPV1,
+    !!glue::glue("Luas Lahan T1 ({params$year1}) (Ha)") := Total_Ha1,
+    !!glue::glue("Keuntungan Usaha Tani T2 ({params$currency}/tahun)") := Total_NPV2,
+    !!glue::glue("Luas Lahan T2 ({params$year2}) (Ha)") := Total_Ha2
+  ) %>%
+  DT::datatable(
+    rownames = FALSE,
+    extensions = c("Buttons", "Responsive"),
+    options = list(
+      paging = TRUE,
+      searching = TRUE,
+      fixedColumns = TRUE,
+      autoWidth = TRUE,
+      ordering = TRUE,
+      dom = "Blfrtip",
+      buttons = list(
+        list(extend = "copy", className = "btn btn-light btn-sm"),
+        list(extend = "csv",  className = "btn btn-light btn-sm"),
+        list(extend = "excel",className = "btn btn-light btn-sm")
+        )
+    )
+  )
+```
+
+## Keuntungan Usaha Tani untuk Tahun `r params$year1` {.tabset}
+Bagian ini menyajikan sepuluh kategori tutupan lahan dengan total EAE tertinggi pada tahun `r params$year1`. EAE mewakili indikator keuntungan bersih suatu tutupan lahan yang ekuivalen dengan rataan NPV per tahun yang terdiskonto. EAE untuk tahun T1: `r params$year1` menggunakan tabel profitabilitas yang disediakan untuk tahun `r params$eae_year`.
+
+### Grafik
+```{r, echo=FALSE, warning=FALSE, message=FALSE}
+params$npv1_chart
+```
+
+### Peta Distribusi
+```{r, echo=FALSE, warning=FALSE, message=FALSE}
+r1 <- shrink_raster(params$npv1_map)
+
+mapview(
+  r1,
+  maxpixels = terra::ncell(r1),   # jangan di-resample lagi
+  na.color = "transparent",
+  layer.name = "EAE T1",
+  col.regions = colorRampPalette(c("lightgrey", "darkgreen")),
+  map.type = "Esri.WorldGrayCanvas"
+)
+```
+
+### Tabel
+```{r, echo=FALSE, warning=FALSE, message=FALSE}
+fluidRow(
+  column(6,
+    div(class = "card text-white bg-success mb-3", style = "max-width: 100%;",
+        div(class = "card-header", "Total Luas Area Kajian"),
+        div(class = "card-body",
+            h4(class = "card-title", paste0(scales::label_comma()(total_luas_area), " Ha")))
+    )
+  ),
+  column(6,
+    div(class = "card text-white bg-primary mb-3", style = "max-width: 100%;",
+        div(class = "card-header", "Total Keuntungan Usaha Tani T1"),
+        div(class = "card-body",
+            h4(class = "card-title", paste0(params$currency, " ", scales::label_comma()(total_untung_t1))))
+    )
+  )
+)
+
+params$npv1_table %>%
+  dplyr::mutate(dplyr::across(where(is.numeric), easy_to_read_numbers)) %>%
+  rename(
+    `Tutupan Lahan 1` = LC1,
+    !!glue::glue("Keuntungan Usaha Tani ({params$currency}/tahun)") := Total_NPV1,
+    `Luas (Ha)` = Total_Ha1
+  ) %>%
+  DT::datatable(
+    rownames = FALSE,
+    extensions = c('Buttons', 'Responsive'),
+    options = list(
+      paging = TRUE,
+      searching = TRUE,
+      fixedColumns = TRUE,
+      autoWidth = TRUE,
+      ordering = TRUE,
+      dom = 'Blfrtip',
+      buttons = list(
+        list(extend = "copy", className = "btn btn-light btn-sm"),
+        list(extend = "csv",  className = "btn btn-light btn-sm"),
+        list(extend = "excel",className = "btn btn-light btn-sm")
+        )
+    ),
+    class = "display stripe hover"
+    )
+```
+
+## Keuntungan Usaha Tani untuk Tahun `r params$year2` {.tabset}
+Bagian ini menyajikan sepuluh kategori tutupan lahan dengan total EAE tertinggi pada tahun `r params$year2` EAE mewakili indikator keuntungan bersih suatu tutupan lahan yang ekuivalen dengan rataan NPV per tahun yang terdiskonto. EAE untuk tahun T2: `r params$year2` menggunakan tabel profitabilitas yang disediakan untuk tahun `r params$eae_year`.
+
+### Grafik
+```{r, echo=FALSE, warning=FALSE, message=FALSE}
+params$npv2_chart
+```
+
+### Peta Distribusi
+```{r, echo=FALSE, warning=FALSE, message=FALSE}
+r2 <- shrink_raster(params$npv2_map)
+
+mapview(
+  r2,
+  maxpixels = terra::ncell(r2),   # jangan di-resample lagi
+  na.color = "transparent",
+  layer.name = "EAE T2",
+  col.regions = colorRampPalette(c("lightgrey", "darkgreen")),
+  map.type = "Esri.WorldGrayCanvas"
+)
+```
+
+### Tabel
+```{r, echo=FALSE, warning=FALSE, message=FALSE}
+fluidRow(
+  column(6,
+    div(class = "card text-white bg-success mb-3", style = "max-width: 100%;",
+        div(class = "card-header", "Total Luas Area Kajian"),
+        div(class = "card-body",
+            h4(class = "card-title", paste0(scales::label_comma()(total_luas_area), " Ha")))
+    )
+  ),
+  column(6,
+    div(class = "card text-white bg-primary mb-3", style = "max-width: 100%;",
+        div(class = "card-header", "Total Keuntungan Usaha Tani T2"),
+        div(class = "card-body",
+            h4(class = "card-title", paste0(params$currency, " ", scales::label_comma()(total_untung_t2))))
+    )
+  )
+)
+
+params$npv2_table %>%
+  dplyr::mutate(dplyr::across(where(is.numeric), easy_to_read_numbers)) %>%
+  rename(
+    `Tutupan Lahan 2` = LC2,
+    !!glue::glue("Keuntungan Usaha Tani ({params$currency}/tahun)") := Total_NPV2,
+    `Luas (Ha)` = Total_Ha2
+  ) %>%
+  DT::datatable(
+    rownames = FALSE,
+    extensions = c('Buttons', 'Responsive'),
+    options = list(
+      paging = TRUE,
+      searching = TRUE,
+      fixedColumns = TRUE,
+      autoWidth = TRUE,
+      ordering = TRUE,
+      dom = 'Blfrtip',
+      buttons = list(
+        list(extend = "copy", className = "btn btn-light btn-sm"),
+        list(extend = "csv",  className = "btn btn-light btn-sm"),
+        list(extend = "excel",className = "btn btn-light btn-sm")
+        )
+    ),
+    class = "display stripe hover"
+    )
+```
+
+## Delta Keuntungan Usaha Tani dari Tahun `r params$year1` sampai `r params$year2` {.tabset}
+Bagian ini menyajikan 10 urutan tertinggi perubahan EAE (ΔEAE) antara tahun `r params$year1` dan `r params$year2`. ΔEAE mencerminkan perbedaan dalam proyeksi imbal hasil ekonomi dari penggunaan lahan di dua periode waktu. Nilai ΔEAE positif menunjukkan peningkatan profitabilitas dari perubahan suatu tutupan lahan pada T1 menjadi suatu tutupan lahan pada T2, sementara nilai negatif menunjukkan terdapat penurunan profitabilitas dari perubahan suatu tutupan lahan pada T1 menjadi suatu tutupan lahan pada T2.
+
+### Grafik
+```{r, echo=FALSE, warning=FALSE, message=FALSE}
+params$deltaNPV_chart
+```
+
+### Peta Distribusi
+```{r, echo=FALSE, warning=FALSE, message=FALSE}
+r_delta <- shrink_raster(params$deltaNPV_map, target = 3e5, fun = "modal")
+
+# Breakpoints dari raster yang sudah diperkecil
+vals    <- terra::values(r_delta, na.rm = TRUE)
+min_val <- min(vals)
+max_val <- max(vals)
+
+# Tiga kelas: negatif, nol, positif.
+# pmin/pmax menjaga breaks tetap naik monoton walau data tidak punya
+# nilai negatif atau positif sama sekali (kalau tidak, mapview akan error).
+breaks <- c(pmin(min_val, -1e-9), -1e-10, 1e-10, pmax(max_val, 1e-9))
+
+colors <- c("red", "lightgrey", "green")  # negatif, nol, positif
+
+mapview(
+  r_delta,
+  maxpixels   = terra::ncell(r_delta),  # jangan di-resample lagi
+  na.color    = "transparent",
+  layer.name  = "Delta EAE",
+  at          = breaks,
+  col.regions = colors,
+  map.type    = "Esri.WorldGrayCanvas"
+)
+```
+
+### Tabel
+```{r, echo=FALSE, warning=FALSE, message=FALSE}
+params$deltaNPV_table %>%
+  dplyr::mutate(dplyr::across(where(is.numeric), easy_to_read_numbers)) %>%
+  rename(
+    `Perubahan Penggunaan Lahan` = LULCC,
+    !!rlang::sym(glue::glue("ΔKeuntungan Usaha Tani ({params$currency}/tahun)")) := Total_deltaNPV,
+    !!rlang::sym(glue::glue("|ΔKeuntungan Usaha Tani| ({params$currency}/tahun)")) := Total_abs_deltaNPV,
+    `Luas (Ha)` = Total_Ha2
+  ) %>%
+  DT::datatable(
+    rownames = FALSE,
+    extensions = c('Buttons', 'Responsive'),
+    options = list(
+      paging = TRUE,
+      searching = TRUE,
+      fixedColumns = TRUE,
+      autoWidth = TRUE,
+      ordering = TRUE,
+      dom = 'Blfrtip',
+      buttons = list(
+        list(extend = "copy", className = "btn btn-light btn-sm"),
+        list(extend = "csv",  className = "btn btn-light btn-sm"),
+        list(extend = "excel",className = "btn btn-light btn-sm")
+        )
+    ),
+    class = "display stripe hover"
+    )
+```
+
+```{r abatement-title1, echo=FALSE, results='asis', eval=params$has_cstock}
+cat("### Kurva Abatement Cost (Emisi)\n\n")
+```
+```{r echo=FALSE, eval=params$has_cstock}
+params$emission_plot
+```
+
+```{r abatement-title2, echo=FALSE, results='asis', eval=params$has_cstock}
+cat("\n\n### Kurva Abatement Cost (Sekuestrasi)\n\n")
+```
+
+```{r echo=FALSE, eval=params$has_cstock}
+params$sequestration_plot
+```
+
+## Analsis per Unit Perencanaan
+```{r child_documen_traj_fao, echo=FALSE, fig.keep='all', results='asis'}
+render_child_pu <- function(results_list, pu_name, currency) {
+  env <- new.env()
+  env$results_list <- results_list
+  env$pu_name <- pu_name
+  env$currency <- currency
+  env$easy_to_read_numbers <- easy_to_read_numbers
+
+  # Cek apakah PU ini memiliki nilai EAE (T1 atau T2) yang valid
+  total_vals <- as.data.frame(results_list[[pu_name]][['total_values']])
+  has_valid_eae <- any(total_vals$Nilai != 0, na.rm = TRUE)
+
+  # Cek apakah data grafik benar-benar tersedia
+  has_lulcc_bar <- !is.null(results_list[[pu_name]][['lulcc_bar']]) && has_valid_eae
+  has_lc1_bar   <- !is.null(results_list[[pu_name]][['lc1_bar']]) && has_valid_eae
+  has_lc2_bar   <- !is.null(results_list[[pu_name]][['lc2_bar']]) && has_valid_eae
+  has_abatement <- !is.null(params$abatement_pu_plots[[pu_name]])
+
+  # Inisialisasi list konten dengan Tab Utama
+  child_content <- c(
+    paste0("### ", pu_name, " {.tabset}")
+  )
+
+  # 1. Tambahkan Tab ΔEAE
+  if (has_lulcc_bar) {
+    child_content <- c(child_content,
+      "",
+      paste0("#### Top 10 ΔKeuntungan Usaha Tani di ", pu_name),
+      "```{r}",
+      "#| echo: false",
+      "results_list[[pu_name]][['lulcc_bar']]",
+      "```"
+    )
+  }
+
+  # 2. Tambahkan Tab Tabel Nilai Total
+  if (has_valid_eae) {
+    child_content <- c(child_content,
+      "",
+      paste0("#### Tabel Nilai Total untuk ", pu_name),
+      "```{r}",
+      "#| echo: false",
+      "total_luas_pu <- sum(results_list[[pu_name]][['all_dissolved_lulcc_pu']]$Total_Ha2, na.rm = TRUE)",
+      "fluidRow(",
+      "  column(12,",
+      "    div(class = 'card text-white bg-success mb-3', style = 'max-width: 100%;',",
+      "        div(class = 'card-header', 'Total Luas Area'),",
+      "        div(class = 'card-body',",
+      "            h4(class = 'card-title', paste0(scales::label_comma()(total_luas_pu), ' Ha')))",
+      "    )",
+      "  )",
+      ")",
+      "```",
+      "",
+      "```{r}",
+      "#| echo: false",
+      "as.data.frame(results_list[[pu_name]][['total_values']]) %>%",
+      "  mutate_if(is.numeric, easy_to_read_numbers) %>%",
+      "  kable() %>%",
+      "  kable_styling(bootstrap_options = c('striped', 'hover'))",
+      "```"
+    )
+  }
+
+  # 3. Tambahkan Tab EAE LC1
+  if (has_lc1_bar) {
+    child_content <- c(child_content,
+      "",
+      paste0("#### Top 10 Keuntungan Usaha Tani berdasarkan Tutupan Lahan 1 di ", pu_name),
+      "```{r}",
+      "#| echo: false",
+      "results_list[[pu_name]][['lc1_bar']]",
+      "```"
+    )
+  }
+
+  # 4. Tambahkan Tab EAE LC2
+  if (has_lc2_bar) {
+    child_content <- c(child_content,
+      "",
+      paste0("#### Top 10 Keuntungan Usaha Tani berdasarkan Tutupan Lahan 2 di ", pu_name),
+      "```{r}",
+      "#| echo: false",
+      "results_list[[pu_name]][['lc2_bar']]",
+      "```"
+    )
+  }
+
+  # 5. Tambahkan Tab Seluruh Transisi LULCC (Selalu ditampilkan)
+  child_content <- c(child_content,
+    "",
+    paste0("#### Seluruh Transisi LULCC di ", pu_name),
+    "```{r}",
+    "#| echo: false",
+    "results_list[[pu_name]][['all_dissolved_lulcc_pu']] %>%",
+    "  dplyr::mutate(dplyr::across(where(is.numeric), easy_to_read_numbers)) %>%",
+    "  dplyr::rename(",
+    "    `Perubahan Penggunaan Lahan` = LULCC,",
+    sprintf("    `ΔKeuntungan Usaha Tani (%s)` = Total_deltaNPV,", currency),
+    sprintf("    `|ΔKeuntungan Usaha Tani| (%s)` = Total_abs_deltaNPV,", currency),
+    "    `Luas (Ha)` = Total_Ha2",
+    "  ) %>%",
+    "  DT::datatable(",
+    "    rownames = FALSE,",
+    "    extensions = c('Buttons', 'Responsive'),",
+    "    options = list(",
+    "      paging = TRUE,",
+    "      searching = TRUE,",
+    "      fixedColumns = TRUE,",
+    "      autoWidth = TRUE,",
+    "      ordering = TRUE,",
+    "      dom = 'Blfrtip',",
+    "      buttons = list(",
+    "        list(extend = 'copy', className = 'btn btn-light btn-sm'),",
+    "        list(extend = 'csv',  className = 'btn btn-light btn-sm'),",
+    "        list(extend = 'excel', className = 'btn btn-light btn-sm')",
+    "      )",
+    "    ),",
+    "    class = 'display stripe hover'",
+    "  )",
+    "```"
+  )
+
+  # 6. Tambahkan Tab Kurva Abatement
+  if (has_abatement && params$has_cstock) {
+    child_content <- c(child_content,
+      "",
+      paste0("#### Kurva Abatement per Perubahan Lahan di ", pu_name),
+      "```{r}",
+      "#| echo: false",
+      "params$abatement_pu_plots[[pu_name]]",
+      "```"
+    )
+  }
+
+  # Knit the child document
+  res <- knitr::knit_child(
+    text = child_content,
+    envir = env,
+    quiet = TRUE
+  )
+
+  cat(res, sep = "\n")
+}
+
+for (pu_name in names(params$pu_outputs)) {
+  render_child_pu(params$pu_outputs, pu_name, params$currency)
+}
+```
+
+# Kesimpulan
+Laporan ini memberikan wawasan berharga mengenai kinerja keuangan dari berbagai jenis dan transisi penggunaan lahan. Dengan mengkuantifikasi imbal hasil ekonomi dari waktu ke waktu, analisis ini membantu mengidentifikasi penggunaan lahan mana yang memberikan profitabilitas terbesar di bawah berbagai skenario.
+
+Hasil analisis menekankan pentingnya mempertimbangkan aspek keuangan dalam perencanaan penggunaan lahan. Dengan menyediakan visualisasi yang jelas dan data komparatif, analisis ini mendukung para pengambil keputusan dalam mengevaluasi investasi berbasis lahan dan menyelaraskan tujuan pembangunan dengan pertimbangan ekonomi.
+
+**Profitabilitas**. Nilai Equal Annual Equivalent (EAE) menunjukkan tutupan lahan yang paling menguntungkan pada tahun awal (T1) dan akhir (T2), sedangkan ΔEAE menunjukkan perubahan keuntungan akibat perubahan tutupan lahan. Total ΔEAE lanskap dan per unit perencanaan menunjukkan di mana keuntungan meningkat atau menurun.
+
+**Trade-off keuntungan dan karbon**. Kurva abatement cost membandingkan perubahan EAE dengan perubahan stok karbon. Kurva emisi dan sekuestrasi disajikan secara terpisah. Kurva gabungan per unit perencanaan menunjukkan empat kombinasi arah perubahan karbon dan tanda biaya sebagaimana dijelaskan pada bagian Abatement Cost.
+
+<div style="font-size: 10pt;">
+
+**Referensi**
+
+*   Dewi, S., Ekadinata, A., Rahmanulloh, A., Khasanah, N., Rahayu, S., van Noordwijk, M., & Budidarsono, S. (2012). *The carbon efficiency of oil palm plantations: an opportunity cost analysis* (Technical Brief No. 28). World Agroforestry Centre (ICRAF) Southeast Asia Regional Office.
+*   Suyanto, S., Ekadinata, A., Sofiyuddin, M., & Rahmanulloh, A. (2014). Opportunity Costs of Emissions Caused by Land-Use Changes. *Open Journal of Forestry*, *4*(1), 85–90. https://doi.org/10.4236/ojf.2014.41013
+*   Rahmanulloh, A., Sofiyuddin, M., & Suyanto, S. (2013). *Seri Agroforestri dan Kehutanan di Sulawesi: Profitabilitas sistem penggunaan lahan di Sulawesi Selatan dan Sulawesi Tenggara* (Working Paper No. 166). World Agroforestry Centre (ICRAF) Southeast Asia Regional Program. https://doi.org/10.5716/WP13042.PDF
+*   Sofiyuddin, M., Rahmanulloh, A., & Suyanto, S. (2012). Assessment of Profitability of Land Use Systems in Tanjung Jabung Barat District, Jambi Province, Indonesia. *Open Journal of Forestry*, *2*(4), 252–256. https://doi.org/10.4236/ojf.2012.24031
+
+</div>
+
+------------------------------------------------------------------------
+
+<font size="1"> LUMENS adalah perangkat lunak gratis dan disediakan TANPA JAMINAN APA PUN. Pengguna bertanggung jawab atas hasil yang dibuat. Hasil bergantung pada kualitas data input ("garbage in, garbage out") dan dapat bervariasi atau sensitif terhadap parameter yang digunakan. Laporkan masalah yang ditemui saat menggunakan LUMENS sebagai [a GitHub issue](https://github.com/icraf-indonesia/lumens-shiny/issues). Umpan balik dan pertanyaan dipersilakan [Contact Us](mailto:lumens@cifor-icraf.org). </font size>

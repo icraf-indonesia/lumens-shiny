@@ -80,37 +80,43 @@ analysis_log %>% kbl(caption = "Analysis Log", escape = FALSE) %>%
 
 # Introduction
 
-This report presents the results of an analysis based on the provided maps and lookup table
+This report presents the results of an analysis based on the provided maps and lookup table.
 
 # Analysis Results
 
-The maps provided was carbon, emission and sequestration map.
-
-* Calculation or analysis details based on the results can be presented here.
-
 ## Analysis of Sectoral Linkages 
-### Table 1. Sectoral linkages
+
+### Sectoral linkages table
+Sectoral linkage consists of Direct Backward Linkage (DBL) and Direct Forward Linkage (DFL) represents connection between sector in a regional economy.
 
 ```{r, echo=FALSE, warning=FALSE, message=FALSE}
 dt_linkage <- params$Linkages_table %>%
   mutate(across(where(is.numeric), ~ scales::number(.x, accuracy = 0.001, big.mark = ",")))
 
+dt_linkage$ID <- NULL
+
 DT::datatable(dt_linkage)
 ```
 
 ### Direct Backward Linkages graph
+This indicates how much demand a sector creates for inputs from other sectors. If a sector shows a strong backward linkage, it suggests that it relies heavily on other industries for resources and services.
+
 ```{r, echo=FALSE, warning=FALSE, message=FALSE}
 plot(params$BPD_graph)
 ```
 
 ### Direct Forward Linkages graph 
+This measures how much output from a sector is used as an input by other sectors. A high forward linkage implies that many industries depend on this sector’s output.
+
 ```{r, echo=FALSE, warning=FALSE, message=FALSE}
 plot(params$FPD_graph)
 ```
 
 ### Sectoral typology based on linkages analysis
+This categorizes sectors based on their linkages and growth potential. Sectors can be classified as key sectors, dependent sectors, or independent sectors.
+
 ```{r, echo=FALSE, warning=FALSE, message=FALSE}
-plot(params$PRS_graph)
+params$PRS_graph
 ```
 
 ### Primary sectors based on potential linkage
@@ -122,6 +128,8 @@ DT::datatable(dt_p.sector)
 ```
 
 ## Analysis of GDP 
+The GDP table presents data for each sector’s contribution to the region’s GDP, showing trends over time. This can reveal whether certain sectors are growing or shrinking in economic significance.
+
 ### Sectoral GDP Table
 ```{r, echo=FALSE, warning=FALSE, message=FALSE}
 dt_GDP <- params$GDP %>%
@@ -133,42 +141,65 @@ DT::datatable(dt_GDP) %>%
 
 ### GDP graph 
 ```{r, echo=FALSE, warning=FALSE, message=FALSE}
-plot(params$GDP_graph)
+params$GDP_graph
 ```
 
 ## Analysis of multiplier 
 ### Sectoral Multiplier
 ```{r, echo=FALSE, warning=FALSE, message=FALSE}
 dt_multiplier <- params$multiplier %>%
-  mutate(across(where(is.numeric), ~ scales::number(.x, accuracy = 0.001, big.mark = ",")))
+  mutate(
+    Out.multiplier = round(Out.multiplier, 3),
+    Inc.multiplier = round(Inc.multiplier, 3),
+    Lab.multiplier = formatC(Lab.multiplier, format = "e", digits = 3)
+  )
 
 DT::datatable(dt_multiplier)
 ```
 
 ### Output Multiplier
+This shows how much additional output is generated for each unit of output in a sector. A high output multiplier indicates that a sector has strong spillover effects on the wider economy.
+
 ```{r, echo=FALSE, warning=FALSE, message=FALSE}
 plot(params$OMPL_graph)
 ```
 
-### Input Multiplier
+### Income Multiplier
+This reflects how much additional input a sector demands from others. Sectors with high income multipliers create substantial demand for upstream products.
+
 ```{r, echo=FALSE, warning=FALSE, message=FALSE}
 plot(params$IMPL_graph)
 ```
 
 ### Labour Multiplier
+This represents the number of jobs generated for each unit of output in a sector. A high labor multiplier indicates that the sector is labor-intensive and can create employment opportunities.
+
 ```{r, echo=FALSE, warning=FALSE, message=FALSE}
 plot(params$LMPL_graph)
 ```
 
 ### Land Requirement Table
+This table outlines the amount of land required by each sector based on production levels and sectoral needs. It quantifies how much land is used or will be needed to sustain economic activities.
+
 ```{r, echo=FALSE, warning=FALSE, message=FALSE}
 dt_land.requirement_table <- params$land.requirement_table %>%
-  mutate(across(where(is.numeric), ~ scales::number(.x, accuracy = 0.01, big.mark = ",")))
+  filter(CATEGORY %in% c("Agriculture", "Plantation", "Livestock", "Forestry")) %>%
+  mutate(
+    LR = round(LR, 2),
+    LR_PROP = round(LR_PROP, 2),
+    OUTPUT = round(OUTPUT, 2),
+    DEMAND = round(DEMAND, 2),
+    LRC = round(LRC, 3),
+    LPC = round(LPC, 3)
+  ) %>%
+  mutate(across(where(is.numeric), ~ scales::number(.x, big.mark = ","))) 
 
 DT::datatable(dt_land.requirement_table)
 ```
 
 ### Land Requirement Coefficient Graph 
+This coefficient represents the efficiency of land use by each sector. A higher coefficient means that a sector uses land more efficiently relative to its output.
+
 ```{r, echo=FALSE, warning=FALSE, message=FALSE}
 plot(params$LRC_graph)
 ```

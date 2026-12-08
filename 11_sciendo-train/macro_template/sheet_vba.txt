@@ -1,0 +1,2 @@
+' Individual sheet events are handled at the workbook level via ThisWorkbook.Workbook_SheetChange
+' to support dynamic sheets added at runtime without requiring per-sheet VBA code modules.

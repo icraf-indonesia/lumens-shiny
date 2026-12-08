@@ -1,4 +1,5 @@
 # LaSEM Shiny App - Refactored UI with 3-step guided workflow
+source('../../helper.R')
 
 # Define the list of required packages
 required_packages <- c(
@@ -19,6 +20,13 @@ required_packages <- c(
   "knitr",
   "DT",
   "leaflet"
+  "kableExtra",
+  "htmlTable",
+  "knitr",
+  "ggplot2",
+  "patchwork",
+  "tidyterra",
+  "shinyalert"
 )
 
 # Function to check and install required packages
@@ -967,8 +975,21 @@ server <- function(input, output, session) {
 
   # Return to main menu
   observeEvent(input$returnButton, {
-    js$closeWindow()
-    message("Return to main menu!")
+    shinyalert(
+      title = "Confirmation",
+      text =  "Do you want to return to main menu?",
+      showCancelButton = TRUE,
+      size = "xs",
+      type = "warning",
+      inputId = "alert"
+    )
+  })
+  
+  observeEvent(input$alert, {
+    if(input$alert) {
+      js$closeWindow()
+      message("Return to main menu!")  
+    }
   })
 
   session$onSessionEnded(function() {

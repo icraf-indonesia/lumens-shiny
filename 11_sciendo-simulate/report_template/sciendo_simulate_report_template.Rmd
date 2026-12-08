@@ -7,14 +7,11 @@ output:
     number_sections: true
     theme: united
     highlight: tango
-    df_print: kable
+    df_print: paged
 params:
   start_time: NA
   end_time: NA
   inputs: NA
-  rc_path: NA
-  rc_egoml_path: NA
-  woe_egoml_path: NA
   session_log: NA  
 ---
 
@@ -22,45 +19,58 @@ params:
 knitr::opts_chunk$set(echo = TRUE)
 ```
 
-
 ```{r load function, include=FALSE, error=TRUE, warning=TRUE, message=TRUE}
-source("../rscript/function_sciendo_train.R")
+source("../rscript/function_sciendo_simulate.R")
 ```
 
 ```{r load_library, include=FALSE}
-install_load(
-  "raster",
-  "dplyr",
-  "DT",
-  "kableExtra",
-  "htmltools"
-)
-if (!("LUMENSR" %in% rownames(installed.packages()))) {
-  install_github("icraf-indonesia/LUMENSR", force = T)
-  do.call("library", list("LUMENSR"))
-}
+library(raster)
+library(dplyr)
+library(DT)
+library(kableExtra)
+library(htmltools)
+library(terra)
+library(tidyterra)
+library(ggplot2)
 library(LUMENSR)
+library(readr)
+library(dplyr)
+library(tidyr)
+library(plotly)
+library(scales)
+library(ggthemes)
+library(rlang)
+library(conflicted)
+library(stringr)
+library(sf)
+library(mapview)
+library(leaflet)
+conflict_prefer("layout", "plotly") 
+conflict_prefer("filter", "dplyr")
+conflict_prefer("select", "dplyr") 
 ```
 
-<details><summary>Click here for Analysis Log</summary>
+<details>
+
+<summary>Click here for Analysis Log</summary>
 
 ```{r analysis-log, echo=FALSE}
 analysis_log <- tribble(
-  ~Category,                      ~Details,
-  "Analysis Start",               params$start_time,
-  "Analysis End",                 params$end_time,
-  "Input Data and Parameters",    "",
-  "1. Landcover map at T1",       params$inputs$lc_t1_path,
-  "2. Landcover map at T2",       params$inputs$lc_t2_path,
-  "3. Planning unit",             params$inputs$zone_path,
-  "4. Year of T1",                as.character(params$p1),
-  "5. Year of T2",                as.character(params$p2),
-  "6. Land cover lookup table",   params$inputs$lc_lookup_table_path,
-  "Output Workspace",             params$inputs$output_dir,
-  "1. Raster Cube",               params$inputs$rc_path,
-  "2. EGOML Raster Cube",         params$inputs$rc_egoml_path,
-  "3. EGOML Weight of Evidence",  params$inputs$woe_egoml_path,
-  "Session Summary",              ""
+  ~Category,                       ~Details,
+  "Analysis Start",                params$start_time,
+  "Analysis End",                  params$end_time,
+  "Input Data and Parameters",     "",
+  "1. Landcover map initial",      params$inputs$lc_t1_path,
+  "2. Planning unit",              params$inputs$zone_path,
+  "3. Land cover lookup table",    params$inputs$lc_lookup_table_path,
+  "4. Raster cube",                params$inputs$ers_path,
+  "5. Transition matrix directory",params$inputs$tm_path,
+  "6. WoE directory",              params$inputs$dcf_path,
+  "Output Workspace",              params$inputs$output_dir,
+  "1. Land use/cover projection maps",               paste0(params$inputs$output_dir, '/landscape.tif'),
+  "2. Land use/cover change lookup table",         paste0(params$inputs$output_dir, '/luc_projection.csv'),
+  "3. EGOML Simulation",         paste0(params$inputs$output_dir, '/03_sciendo_simulation.egoml'),
+  "Session Summary",               ""
 ) %>% rbind(params$session_log)
 
 analysis_log %>% kbl(caption = "Analysis Log", escape = FALSE) %>%
@@ -71,49 +81,204 @@ analysis_log %>% kbl(caption = "Analysis Log", escape = FALSE) %>%
 
 # Summary
 
-```{r input-data, echo=FALSE, message=FALSE, warning=FALSE}
-
-```
-
-This report presents the results of an analysis based on the provided maps and lookup table.
-
+Land use change simulation results are based on the `r params$inputs$rep` iteration input and save as raster map (GeoTIFF) with the unique name `landscape{n-th}.tif`.
 
 # Module brief description
 
-- SCIENDO-Train describes the estimation of carbon stock for various land use types in a region using Stock Difference method, where the dynamics of carbon stock are based on the amount of carbon stock at two different points in time.
+- SCIENDO-Simulate predicts how land use will change in the future based on the training data that is done using SCIENDO-Train where land use/cover at T1 and T2, transition probability matrix and factor maps as explanatory variables like distance maps, climate variables, etc was taking into account.     
 
+- Land use/cover change lookup table provides a comprehensive overview of how land use and land cover categories have transformed across all the projected years of a study
 
 # Input data {.tabset}
 
-## Land-Use/Cover Map in `r params$inputs$p1`
+## Land-Use/Cover Map Initial
 
 ```{r Land-Use/Cover Map T1, echo=FALSE, message=FALSE, warning=FALSE}
-
-```
-
-## Land-Use/Cover Map in `r params$inputs$$p2`
-
-```{r Land-Use/Cover Map T2, echo=FALSE, message=FALSE, warning=FALSE}
-
+df_lc <- read.csv(params$inputs$lc_lookup_table_path)
+#=Load landuse for two time periods
+lc_t1 <- params$inputs$lc_t1_path %>% rast() %>%
+  add_legend_to_categorical_raster(., lookup_table = df_lc)
+plot_categorical_raster(lc_t1)
 ```
 
 ## Planning Unit
 
-```{r Planning Unit, echo=FALSE, message=FALSE, warning=FALSE}
+```{r planning unit, echo=FALSE, message=FALSE, warning=FALSE}
+zone_rast <- rast(params$inputs$zone_path)
 
+zone <- add_legend_to_categorical_raster(zone_rast, lookup_table = params$inputs$zone_lookup_table)
+
+plot_categorical_raster(zone)
 ```
 
-## Carbon Stock Lookup Table
 
-The carbon stock being considered is time-averaged above ground carbon stock.
+## Land-Use/Cover Lookup Table
 
-```{r Carbon Stock Lookup Table, echo=FALSE}
+```{r lut, echo=FALSE, message=FALSE, warning=FALSE}
+datatable(df_lc)
 
+# df_lc %>% kable() %>%
+#   kable_styling(bootstrap_options = c("striped", "hover"))
 ```
 
 # Results
 
-## 
+## Land Use/Cover Change Projection Maps
+
+```{r lu projected maps, echo=FALSE, message=FALSE, warning=FALSE, out.width='100%'}
+list_luc <- params$inputs$output_dir %>%
+  list.files(full.names = TRUE, pattern = '^landscape\\d+\\.tif$')
+
+lc_tbl_path <- params$inputs$lc_lookup_table_path
+lc_tbl_ext  <- tolower(tools::file_ext(lc_tbl_path))
+all_names   <- c('ID', 'Category', 'color_palette')
+
+lc_table <- if (lc_tbl_ext %in% c('xlsx', 'xls')) {
+  as.data.frame(openxlsx::read.xlsx(lc_tbl_path, startRow = 2, colNames = FALSE))
+} else {
+  as.data.frame(readr::read_csv(lc_tbl_path, skip = 1, col_names = FALSE, show_col_types = FALSE))
+}
+names(lc_table) <- all_names[seq_len(ncol(lc_table))]
+
+# Kumpulkan raster temporal: baseline T1 diikuti hasil proyeksi simulasi
+raster_list <- list()
+
+init_yr <- if (!is.null(params$inputs$initial_year) && !is.na(params$inputs$initial_year) && nzchar(as.character(params$inputs$initial_year))) {
+  as.character(params$inputs$initial_year)
+} else {
+  detected_yr <- stringr::str_extract(basename(params$inputs$lc_t1_path), '\\d{4}')
+  if (!is.na(detected_yr) && nzchar(detected_yr)) detected_yr else 'Baseline'
+}
+
+if (!is.null(params$inputs$lc_t1_path) && file.exists(params$inputs$lc_t1_path)) {
+  raster_list[[init_yr]] <- terra::rast(params$inputs$lc_t1_path)
+}
+
+if (length(list_luc) > 0) {
+  list_luc <- list_luc[order(as.numeric(stringr::str_extract(basename(list_luc), '\\d+')))]
+  for (f in list_luc) {
+    year <- stringr::str_extract(basename(f), '\\d{4}')
+    if (is.na(year)) year <- stringr::str_extract(basename(f), '\\d+')
+    raster_list[[year]] <- terra::rast(f)
+  }
+}
+
+if (length(raster_list) > 0) {
+  plot_multitemporal_raster_leaflet(
+    raster_list     = raster_list,
+    cat_table       = lc_table,
+    height          = '700px',
+    container_width = '100%',
+    legend_title    = 'Land Cover Category'
+  )
+} else {
+  cat("<p class='text-muted'>No land cover projection maps available to display.</p>")
+}
+```
+
+## Projected Land Use/Cover Change at the Landscape Level
+
+```{r lut change, echo=FALSE, message=FALSE, warning=FALSE}
+# Calculate freq table
+lc_dir <- params$inputs$output_dir
+init_yr <- if (!is.null(params$inputs$initial_year) && !is.na(params$inputs$initial_year) && nzchar(as.character(params$inputs$initial_year))) {
+  as.character(params$inputs$initial_year)
+} else {
+  detected_yr <- stringr::str_extract(basename(params$inputs$lc_t1_path), "\\d{4}")
+  if (!is.na(detected_yr) && nzchar(detected_yr)) detected_yr else "Initial"
+}
+
+lc_freq_table <- multiple_lc_freq_combined(
+  lc_dir,
+  df_lc,
+  PU = "NO",
+  initial_raster = lc_t1,
+  initial_year = init_yr
+)
+
+# Export csv
+ref_subset <- df_lc[, 1:2]
+colnames(ref_subset) <- c("ID", "Landcover")
+
+lc_freq_table_raw <- merge(ref_subset, lc_freq_table, by = "Landcover", all.y = TRUE)
+proj_cols <- setdiff(names(lc_freq_table), "Landcover")
+lc_freq_table_export <- lc_freq_table_raw[, c("ID", "Landcover", proj_cols)]
+lc_freq_table_export <- lc_freq_table_export[order(lc_freq_table_export$ID), ]
+
+write.table(lc_freq_table_export,
+  paste0(params$inputs$output_dir, "/luc_projection.csv"),
+  quote=FALSE,
+  row.names=FALSE,
+  sep=","
+)
+```
+
+### Projected Land Use/Cover Area Chart
+```{r Stacked Area Chart, echo=FALSE, message=FALSE, warning=FALSE}
+plot_interactive_stacked_area(lc_freq_table_export, cat_table = df_lc)
+```
+
+### Projected Land Use/Cover Area Lookup Table
+```{r Projected LULCC Table, echo=FALSE, message=FALSE, warning=FALSE}
+DT::datatable(lc_freq_table) %>%
+  DT::formatRound(columns = which(sapply(lc_freq_table, is.numeric)), digits = 1)
+```
+
+## Land Use/Cover Change Lookup Table at the Planning Unit Level {.tabset}
+
+```{r child_document, echo=FALSE, message=FALSE, warning=FALSE, fig.keep='all', results='asis'}
+all_freq_pu_list <- multiple_lc_freq_combined(lc_dir, df_lc, PU = "YES", zone = zone, split = "YES", initial_raster = lc_t1, initial_year = init_yr)
+zone_df <- params$inputs$zone_lookup_table
+
+# create expandable sections for each zone
+src <- lapply(seq_len(nrow(zone_df)), function(i) {
+  label <- zone_df$PU[[i]]
+  
+  knitr::knit_expand(text = c(
+    "",
+    "<details style='margin-bottom: 20px; border: 1px solid #ddd; border-radius: 5px; padding: 10px;'>",
+    "<summary style='font-weight: bold; font-size: 1.1em; cursor: pointer; padding: 10px; background-color: #f8f9fa; border-radius: 3px; margin: -10px -10px 15px -10px;'>{{label}}</summary>",
+    "",
+    "```{r zone_{{i}}_table, echo=FALSE}",
+    "lc_proj_table <- all_freq_pu_list[[paste0('PU_', '{{label}}')]]",
+    "if (!is.null(lc_proj_table) && nrow(lc_proj_table) > 0) {",
+    "  year_columns <- colnames(lc_proj_table)[-1]",
+    "  ",
+    "  if (length(year_columns) > 0) {",
+    "    years_text <- paste('for years', paste(year_columns, collapse = ', '))",
+    "  } else {",
+    "    years_text <- ''",
+    "  }",
+    "  ",
+    "  DT::datatable(",
+    "    lc_proj_table,",
+    "    caption = htmltools::tags$caption(",
+    "      style = 'caption-side: top; text-align: center; color:black; font-size:1.2em;',",
+    "      paste('Projected Land Use/Cover in {{label}}', years_text)",
+    "    ),", 
+    "    rownames = FALSE,",
+    "    options = list(",
+    "      dom = 't',",
+    "      pageLength = nrow(lc_proj_table),",
+    "      autoWidth = FALSE,",
+    "      scrollX = TRUE,",
+    "      columnDefs = list(list(width = '100%', targets = '_all'))",
+    "    )",
+    "  ) %>%",
+    "  DT::formatRound(columns = which(sapply(lc_proj_table, is.numeric)), digits = 1)",
+    "} else {",
+    "  cat('<div style=\"text-align: center; margin: 20px; color: #666;\">No data available for this zone.</div>')",
+    "}",
+    "```",
+    "",
+    "</details>",
+    ""
+  ), i = i, label = label)
+})
+
+res <- knitr::knit_child(text = unlist(src), quiet = TRUE)
+cat(res, sep = '\n')
+```
 
 
 ------------------------------------------------------------------------
