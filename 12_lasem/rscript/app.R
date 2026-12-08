@@ -19,7 +19,7 @@ required_packages <- c(
   "rmarkdown",
   "knitr",
   "DT",
-  "leaflet"
+  "leaflet",
   "kableExtra",
   "htmlTable",
   "knitr",
