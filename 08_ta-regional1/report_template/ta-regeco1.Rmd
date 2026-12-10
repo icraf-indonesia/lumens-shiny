@@ -90,9 +90,10 @@ LM                       <- params$results$labour_multiplier
 SUBM                     <- params$results$sub_multiplier
 multiplier_table         <- params$multiplier
 validation_status        <- params$results$status
-money_unit               <- if (identical(params$unit, "IDR")) "juta rupiah" else paste("juta", params$unit)
-demand_unit              <- if (identical(params$unit, "IDR")) "Rp1 juta" else paste("1 juta", params$unit)
-currency_prefix          <- if (identical(params$unit, "IDR")) "Rp" else paste0(params$unit, " ")
+base_unit                <- trimws(sub("^(juta|miliar|triliun|ribu)\\s+", "", as.character(params$unit), ignore.case = TRUE))
+money_unit               <- if (identical(base_unit, "IDR")) "juta rupiah" else paste("juta", base_unit)
+demand_unit              <- if (identical(base_unit, "IDR")) "Rp1 juta" else paste("1 juta", base_unit)
+currency_prefix          <- if (identical(base_unit, "IDR")) "Rp" else paste0(base_unit, " ")
 money_columns            <- c("Nilai tambah bruto", "Output bruto", "Permintaan akhir")
 
 sector_table_options <- function(data, percentage_columns) {
@@ -405,14 +406,25 @@ prs_plot <- generate_prs_plot(
 prs_widget <- ggplotly(prs_plot, tooltip = "text")
 prs_widget$width <- "100%"
 prs_widget$x$layout$width <- NULL
+x_rng <- range(c(linkages_table$ITBL, 1), na.rm = TRUE)
+y_rng <- range(c(linkages_table$ITFL, 1), na.rm = TRUE)
+x_pad <- max(diff(x_rng) * 0.08, 0.1)
+y_pad <- max(diff(y_rng) * 0.08, 0.1)
 prs_widget %>%
   layout(
     autosize = TRUE,
+    xaxis = list(range = c(x_rng[1] - x_pad, x_rng[2] + x_pad), fixedrange = FALSE),
+    yaxis = list(range = c(y_rng[1] - y_pad, y_rng[2] + y_pad), fixedrange = FALSE),
     legend = list(orientation = "h", traceorder = "normal", itemsizing = "constant",
                   x = 0, xref = "container", xanchor = "left", y = 0, yref = "container",
                   yanchor = "bottom", entrywidth = 82, font = list(size = 10))
   ) %>%
-  config(displayModeBar = FALSE)
+  config(
+    displayModeBar = TRUE,
+    scrollZoom = TRUE,
+    displaylogo = FALSE,
+    modeBarButtonsToRemove = c("select2d", "lasso2d")
+  )
 ```
 
 | Kuadran | ITBL | ITFL | Jumlah sektor |
@@ -556,7 +568,7 @@ DT::datatable(
 ## Proporsi Sektor
 
 ```{r, gdp-donut, echo=FALSE, warning=FALSE, message=FALSE}
-gdp_donut <- generate_gdp_donut_chart(gdp_baseline, sector, currency = params$unit)
+gdp_donut <- generate_gdp_donut_chart(gdp_baseline, sector, currency = base_unit)
 gdp_donut$plot
 ```
 
@@ -661,7 +673,11 @@ ggplotly(
   tooltip = "text"
 ) %>%
   layout(margin = list(l = 180)) %>%
-  config(displayModeBar = FALSE)
+  config(
+    displayModeBar = TRUE,
+    displaylogo = FALSE,
+    modeBarButtonsToRemove = c("select2d", "lasso2d")
+  )
 ```
 
 Grafik menunjukkan tambahan output dalam `r money_unit` per `r demand_unit` kenaikan permintaan akhir pada sektor yang dipilih.
@@ -683,7 +699,11 @@ ggplotly(
   tooltip = "text"
 ) %>%
   layout(margin = list(l = 180)) %>%
-  config(displayModeBar = FALSE)
+  config(
+    displayModeBar = TRUE,
+    displaylogo = FALSE,
+    modeBarButtonsToRemove = c("select2d", "lasso2d")
+  )
 ```
 
 Grafik menunjukkan tambahan pendapatan dalam `r money_unit` per `r demand_unit` kenaikan permintaan akhir pada sektor yang dipilih.
@@ -706,7 +726,11 @@ ggplotly(
   tooltip = "text"
 ) %>%
   layout(margin = list(l = 180)) %>%
-  config(displayModeBar = FALSE)
+  config(
+    displayModeBar = TRUE,
+    displaylogo = FALSE,
+    modeBarButtonsToRemove = c("select2d", "lasso2d")
+  )
 ```
 
 Grafik menunjukkan jumlah pekerja tambahan per `r demand_unit` kenaikan permintaan akhir pada sektor yang dipilih.
@@ -728,7 +752,11 @@ ggplotly(
   tooltip = "text"
 ) %>%
   layout(margin = list(l = 180)) %>%
-  config(displayModeBar = FALSE)
+  config(
+    displayModeBar = TRUE,
+    displaylogo = FALSE,
+    modeBarButtonsToRemove = c("select2d", "lasso2d")
+  )
 ```
 
 Grafik menunjukkan tambahan surplus usaha bruto dalam `r money_unit` per `r demand_unit` kenaikan permintaan akhir pada sektor yang dipilih.
@@ -765,3 +793,24 @@ DT::datatable(
 ------------------------------------------------------------------------
 
 <small>LUMENS adalah perangkat lunak bebas yang disediakan tanpa jaminan. Pengguna bertanggung jawab atas penggunaan hasil analisis. Hasil bergantung pada data dan parameter yang digunakan. Laporkan masalah melalui <a href="https://github.com/icraf-indonesia/lumens-shiny/issues">GitHub Issues</a> di repositori LUMENS.</small>
+
+<script>
+document.addEventListener("DOMContentLoaded", function () {
+  if (window.jQuery) {
+    jQuery(document).on("shown.bs.tab", "a[data-toggle='tab'], a[data-bs-toggle='tab']", function (e) {
+      window.dispatchEvent(new Event("resize"));
+      var target = jQuery(e.target.getAttribute("href"));
+      if (window.Plotly && target.length) {
+        target.find(".js-plotly-plot").each(function () {
+          window.Plotly.Plots.resize(this);
+        });
+      }
+      if (jQuery.fn.dataTable && target.length) {
+        target.find("table.dataTable").each(function () {
+          jQuery(this).DataTable().columns.adjust();
+        });
+      }
+    });
+  }
+});
+</script>
