@@ -577,25 +577,43 @@ ov_yr_opts <- lapply(seq_along(yrs_int), function(y_i) {
   }
 })
 
-traj_label <- if (is_en) "Select / Merge Classes:" else "Pilih / Gabungkan Kelas:"
-name_ph <- if (is_en) "Custom group name (optional)" else "Nama grup kustom (opsional)"
+mrg_btn_txt <- if (is_en) "+ Merge classes" else "+ Gabungan kelas"
+mrg_name_ph <- if (is_en) "Group name (e.g. Natural Forest)" else "Nama grup (mis. Hutan Alam)"
+mrg_add_txt <- if (is_en) "Add Group" else "Tambah Grup"
+exc_lbl     <- if (is_en) "Exclude classes:" else "Kecualikan kelas:"
+exc_ph      <- if (is_en) "None" else "Tidak ada"
+
+cls_opts <- lapply(classes, function(cls) tags$option(value = cls, cls))
+mrg_pop_items <- lapply(classes, function(cls) {
+  tags$label(
+    class = "sc-ms-item",
+    tags$input(type = "checkbox", value = cls),
+    tags$span(cls)
+  )
+})
+
 shared_ctrl_ui <- tags$div(
   class = "sc-ctrl-bar",
-  build_sciendo_multiselect("cmp-traj-ms", traj_label, classes, placeholder = classes[1], selected = classes[1]),
-  tags$input(
-    type = "text",
-    id = "cmp-traj-custom-name",
-    class = "form-control input-sm",
-    style = "width:210px; height:34px; font-size:13px;",
-    placeholder = name_ph
-  ),
-  build_sciendo_multiselect(
-    "cmp-ov-exc-ms",
-    if (is_en) "Exclude classes:" else "Kecualikan kelas:",
-    classes,
-    placeholder = if (is_en) "None" else "Tidak ada"
+  tags$select(id = "cmp-traj-select", class = "form-control input-sm sc-ctrl-select", cls_opts),
+  build_sciendo_multiselect("cmp-ov-exc-ms", exc_lbl, classes, placeholder = exc_ph),
+  tags$div(
+    class = "sc-mrg-wrap", id = "cmp-mrg-wrap",
+    tags$button(type = "button", id = "cmp-mrg-btn", class = "sc-mrg-btn", mrg_btn_txt),
+    tags$div(
+      class = "sc-mrg-pop",
+      tags$input(
+        type = "text", id = "cmp-mrg-name", class = "form-control input-sm",
+        style = "width:100%; height:32px; font-size:13px;", placeholder = mrg_name_ph
+      ),
+      tags$div(class = "sc-mrg-pop-list", mrg_pop_items),
+      tags$button(
+        type = "button", id = "cmp-mrg-add", class = "btn btn-primary btn-sm",
+        style = "width:100%; background:#096456; border-color:#096456; font-size:13px;", mrg_add_txt
+      )
+    )
   )
 )
+chips_bar <- tags$div(id = "cmp-mrg-chips", class = "sc-mrg-chips", style = "display:none;")
 
 yr_ctrl_ui <- tags$div(
   style = "margin-bottom:8px; display:inline-flex; align-items:center; gap:8px;",
@@ -639,46 +657,168 @@ cmp_cfg_js <- paste0(
 cmp_charts_js <- tags$script(HTML(paste0(
   "(function(){\n",
   cmp_cfg_js,
-  "    function updateCmpAll() {
-      var wrap = document.getElementById('cmp-traj-ms');
-      var nameEl = document.getElementById('cmp-traj-custom-name');
+  "    var groups = [];
+    var mrgColors = ['#096456', '#D97706', '#2563EB', '#9333EA', '#DC2626', '#0D9488', '#4F46E5'];
+
+    function usedInGroups() {
+      var used = {};
+      groups.forEach(function(g){ g.classes.forEach(function(c){ used[c] = true; }); });
+      return used;
+    }
+
+    function refreshBuilderOptions() {
+      var mrgWrap = document.getElementById('cmp-mrg-wrap');
+      if (!mrgWrap) return;
+      var used = usedInGroups();
+      mrgWrap.querySelectorAll('.sc-mrg-pop-list .sc-ms-item').forEach(function(lbl){
+        var cb = lbl.querySelector('input[type=checkbox]');
+        if (!cb) return;
+        if (used[cb.value]) {
+          cb.checked = false; cb.disabled = true; lbl.classList.add('disabled');
+        } else {
+          cb.disabled = false; lbl.classList.remove('disabled');
+        }
+      });
+    }
+
+    function syncSelectOptions(selectValue) {
+      var sel = document.getElementById('cmp-traj-select');
+      if (!sel) return;
+      var prev = selectValue || sel.value;
+      sel.querySelectorAll('option[data-group-idx]').forEach(function(o){ o.remove(); });
+      groups.forEach(function(g, idx){
+        var opt = document.createElement('option');
+        opt.value = '__GRP__' + idx;
+        opt.textContent = g.name;
+        opt.setAttribute('data-group-idx', String(idx));
+        sel.appendChild(opt);
+      });
+      if (prev && Array.prototype.some.call(sel.options, function(o){ return o.value === prev; })) {
+        sel.value = prev;
+      } else if (sel.options.length > 0) {
+        sel.selectedIndex = 0;
+      }
+    }
+
+    function renderChips() {
+      var chipsBar = document.getElementById('cmp-mrg-chips');
+      if (!chipsBar) return;
+      chipsBar.innerHTML = '';
+      if (groups.length === 0) { chipsBar.style.display = 'none'; return; }
+      chipsBar.style.display = 'flex';
+      groups.forEach(function(g, idx){
+        var chip = document.createElement('span');
+        chip.className = 'sc-mrg-chip';
+        chip.style.background = g.color;
+        chip.title = g.classes.join(', ');
+        var txt = document.createElement('span');
+        txt.textContent = g.name + ' (' + g.classes.length + ')';
+        var rm = document.createElement('button');
+        rm.type = 'button';
+        rm.innerHTML = '&times;';
+        rm.onclick = function() {
+          groups.splice(idx, 1);
+          refreshBuilderOptions();
+          renderChips();
+          syncSelectOptions();
+          updateCmpAll();
+        };
+        chip.appendChild(txt);
+        chip.appendChild(rm);
+        chipsBar.appendChild(chip);
+      });
+    }
+
+    function updateCmpAll() {
+      var sel = document.getElementById('cmp-traj-select');
       var excWrap = document.getElementById('cmp-ov-exc-ms');
       var yrSel = document.getElementById('cmp-ov-year-select');
       var elTraj = document.getElementById('cmp-traj-plot');
       var elOv = document.getElementById('cmp-ov-plot');
 
       var excluded = window.__scMsGetSelected(excWrap);
+      var groupedSet = {};
+      groups.forEach(function(g){
+        g.classes.forEach(function(c){
+          if (excluded.indexOf(c) === -1) groupedSet[c] = true;
+        });
+      });
 
-      if (wrap && elTraj && window.Plotly) {
-        var sel = window.__scMsGetSelected(wrap).filter(function(c){ return excluded.indexOf(c) === -1; });
-        if (sel.length === 0) {
-          var avail = classes.filter(function(c){ return excluded.indexOf(c) === -1; });
-          sel = [avail.length > 0 ? avail[0] : defaultCls];
+      if (sel && elTraj && window.Plotly) {
+        var val = sel.value || defaultCls;
+        var targetClasses = [];
+        var titleTxt = val;
+        if (val.indexOf('__GRP__') === 0) {
+          var gIdx = parseInt(val.replace('__GRP__', ''), 10);
+          var grp = groups[gIdx];
+          if (grp) {
+            targetClasses = grp.classes.filter(function(c){ return excluded.indexOf(c) === -1; });
+            titleTxt = grp.name;
+          }
+        } else {
+          targetClasses = [val];
         }
+        if (targetClasses.length === 0) {
+          var avail = classes.filter(function(c){ return excluded.indexOf(c) === -1; });
+          targetClasses = [avail.length > 0 ? avail[0] : defaultCls];
+          titleTxt = targetClasses[0];
+        }
+
         var yUpdates = scenarios.map(function(sName){
-          var firstArr = trajData[sel[0]][sName] || [];
+          var firstArr = (trajData[targetClasses[0]] && trajData[targetClasses[0]][sName]) ? trajData[targetClasses[0]][sName] : [];
           var sum = firstArr.map(function(){ return 0; });
-          sel.forEach(function(cls){
+          targetClasses.forEach(function(cls){
             var arr = (trajData[cls] && trajData[cls][sName]) ? trajData[cls][sName] : [];
             for (var i = 0; i < sum.length; i++) sum[i] += Number(arr[i] || 0);
           });
           return sum;
         });
-        var customName = nameEl ? nameEl.value.trim() : '';
-        var titleTxt = customName || ((sel.length === 1) ? sel[0] : (mergePrefix + ': ' + sel.join(' + ')));
         Plotly.restyle(elTraj, { y: yUpdates });
         Plotly.relayout(elTraj, { 'title.text': titleTxt, 'yaxis.autorange': true });
       }
 
-      if (yrSel && elOv && window.Plotly) {
+      if (yrSel && elOv && window.Plotly && elOv.data) {
+        var baseCount = nYrs * classes.length;
+        if (elOv.data.length > baseCount) {
+          var delC = [];
+          for (var d = baseCount; d < elOv.data.length; d++) delC.push(d);
+          Plotly.deleteTraces(elOv, delC);
+        }
         var yrIdx = parseInt(yrSel.value, 10);
         var vis = [];
         for (var y = 0; y < nYrs; y++) {
           for (var c = 0; c < classes.length; c++) {
-            vis.push(y === yrIdx && excluded.indexOf(classes[c]) === -1);
+            var clsC = classes[c];
+            vis.push(y === yrIdx && excluded.indexOf(clsC) === -1 && !groupedSet[clsC]);
           }
         }
         Plotly.restyle(elOv, {visible: vis});
+
+        if (groups.length > 0 && elOv.data[0]) {
+          var yVals = elOv.data[0].y;
+          var addC = [];
+          groups.forEach(function(g){
+            var activeCls = g.classes.filter(function(c){ return excluded.indexOf(c) === -1; });
+            if (activeCls.length === 0) return;
+            var xSum = yVals.map(function(){ return 0; });
+            activeCls.forEach(function(mc){
+              var idx = classes.indexOf(mc);
+              var traceIdx = yrIdx * classes.length + idx;
+              if (idx !== -1 && elOv.data[traceIdx]) {
+                for (var k = 0; k < yVals.length; k++) {
+                  xSum[k] += Number(elOv.data[traceIdx].x[k] || 0);
+                }
+              }
+            });
+            addC.push({
+              x: xSum, y: yVals, type: 'bar', orientation: 'h', name: g.name,
+              marker: { color: g.color },
+              hovertemplate: '%{y}<br>' + g.name + ': %{x:,.0f} ha<extra></extra>'
+            });
+          });
+          if (addC.length > 0) Plotly.addTraces(elOv, addC);
+        }
+
         Plotly.relayout(elOv, {
           'title.text': yrSel.options[yrSel.selectedIndex].text,
           'xaxis.autorange': true
@@ -687,14 +827,47 @@ cmp_charts_js <- tags$script(HTML(paste0(
     }
 
     document.addEventListener('DOMContentLoaded', function(){
-      var wrap = document.getElementById('cmp-traj-ms');
-      var nameEl = document.getElementById('cmp-traj-custom-name');
+      var sel = document.getElementById('cmp-traj-select');
       var excWrap = document.getElementById('cmp-ov-exc-ms');
       var yrSel = document.getElementById('cmp-ov-year-select');
-      if (wrap) wrap.addEventListener('sc:change', updateCmpAll);
-      if (nameEl) nameEl.addEventListener('input', updateCmpAll);
+      var mrgWrap = document.getElementById('cmp-mrg-wrap');
+      var mrgBtn = document.getElementById('cmp-mrg-btn');
+      var mrgName = document.getElementById('cmp-mrg-name');
+      var mrgAdd = document.getElementById('cmp-mrg-add');
+
+      if (sel) sel.addEventListener('change', updateCmpAll);
       if (excWrap) excWrap.addEventListener('sc:change', updateCmpAll);
       if (yrSel) yrSel.addEventListener('change', updateCmpAll);
+
+      if (mrgBtn && mrgWrap) {
+        mrgBtn.addEventListener('click', function(e){
+          e.stopPropagation();
+          mrgWrap.classList.toggle('open');
+        });
+        document.addEventListener('click', function(e){
+          if (!mrgWrap.contains(e.target)) mrgWrap.classList.remove('open');
+        });
+      }
+      if (mrgAdd && mrgWrap) {
+        mrgAdd.addEventListener('click', function(){
+          var checked = [];
+          mrgWrap.querySelectorAll('.sc-mrg-pop-list input[type=checkbox]:checked').forEach(function(cb){
+            checked.push(cb.value);
+          });
+          if (checked.length === 0) return;
+          var nm = (mrgName && mrgName.value.trim()) ? mrgName.value.trim() : (mergePrefix + ' ' + (groups.length + 1));
+          var col = mrgColors[groups.length % mrgColors.length];
+          groups.push({ name: nm, classes: checked, color: col });
+          var newVal = '__GRP__' + (groups.length - 1);
+          if (mrgName) mrgName.value = '';
+          mrgWrap.querySelectorAll('.sc-mrg-pop-list input[type=checkbox]').forEach(function(cb){ cb.checked = false; });
+          mrgWrap.classList.remove('open');
+          refreshBuilderOptions();
+          renderChips();
+          syncSelectOptions(newVal);
+          updateCmpAll();
+        });
+      }
 
       document.querySelectorAll('a[data-cmp-plot]').forEach(function(a){
         a.addEventListener('click', function(){
@@ -709,7 +882,7 @@ cmp_charts_js <- tags$script(HTML(paste0(
   })();
 ")))
 
-htmltools::tagList(sciendo_multiselect_assets(), shared_ctrl_ui, cmp_tabs_ui, cmp_charts_js)
+htmltools::tagList(sciendo_multiselect_assets(), shared_ctrl_ui, chips_bar, cmp_tabs_ui, cmp_charts_js)
 ```
 
 ## `r t_lbl$h_land_tbl`

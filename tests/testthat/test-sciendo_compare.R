@@ -4,6 +4,7 @@ library(terra)
 library(dplyr)
 library(tidyr)
 library(plotly)
+library(htmltools)
 
 source("../../11_sciendo-simulate/rscript/function_sciendo_simulate.R")
 
