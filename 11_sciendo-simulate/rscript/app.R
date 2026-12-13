@@ -286,6 +286,10 @@ ui <- fluidPage(
           ),
           verbatimTextOutput("print_output_dir", placeholder = TRUE),
           
+          textInput("scenario_label",
+                    label = i18n$t("lbl_scenario_label"),
+                    value = "",
+                    placeholder = tr("ph_scenario_label", "id")),
           
           accordion(
             open = FALSE,
@@ -813,6 +817,9 @@ server <- function(input, output, session) {
     
     df <- data.frame("ID_LC" = as.integer((as.character(df_c[, 1]))))
     df$LC <- df_c[, 2]
+    if ("color_palette" %in% names(df_c)) {
+      df$color_palette <- as.character(df_c$color_palette)
+    }
     rv$lc_df <- df
   })
   
@@ -1391,11 +1398,14 @@ server <- function(input, output, session) {
           temp_option = input$dinamica_temp_option,
           alloc_params = alloc_params,
           alloc_override_df = alloc_override,
+          scenario_label = input$scenario_label,
+          lang = current_lang(),
           progress_callback = function(value, detail) {
             setProgress(value = value, message = detail)
           }
         )
         
+        rv$report_file <- result$report_file
         output$status_messages <- renderText("STATUS: Analysis completed successfully!")
         output$success_message <- renderText("Analysis completed successfully! You can now open the output folder.")
         output$error_messages <- renderText(NULL)
@@ -1424,8 +1434,17 @@ server <- function(input, output, session) {
   })
   
   observeEvent(input$openReport, {
-    report_path <- paste0(rv$wd, "/sciendo_simulate_report_", Sys.Date(), ".html")
-    if (file.exists(report_path)) {
+    report_path <- rv$report_file
+    if (is.null(report_path) || !nzchar(report_path) || !file.exists(report_path)) {
+      report_path <- paste0(rv$wd, "/sciendo_simulate_report_", Sys.Date(), ".html")
+    }
+    if (!file.exists(report_path) && !is.null(rv$wd) && dir.exists(rv$wd)) {
+      cands <- list.files(rv$wd, pattern = "^sciendo_simulate_report_.*\\.html$", full.names = TRUE)
+      if (length(cands) > 0L) {
+        report_path <- cands[which.max(file.info(cands)$mtime)]
+      }
+    }
+    if (!is.null(report_path) && file.exists(report_path)) {
       showNotification("Opening report...", type = "message")
       utils::browseURL(report_path)
     } else {

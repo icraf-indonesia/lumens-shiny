@@ -1048,7 +1048,9 @@ run_sciendo_simulate_process <- function(lc_t1_path, initial_year, period_value,
                                          alloc_params = NULL,
                                          alloc_override_df = NULL,
                                          progress_callback = NULL,
-                                         temp_option = "default") {
+                                         temp_option = "default",
+                                         scenario_label = NULL,
+                                         lang = "id") {
   start_time <- Sys.time()
   cat("Started at:", format(start_time, "%Y-%m-%d %H:%M:%S"), "\n")
   
@@ -1108,10 +1110,17 @@ run_sciendo_simulate_process <- function(lc_t1_path, initial_year, period_value,
   
   session_log <- format_session_info_table()
   
+  resolved_label <- if (is.null(scenario_label) || !nzchar(trimws(as.character(scenario_label)))) {
+    basename(normalizePath(output_dir, mustWork = FALSE))
+  } else {
+    trimws(as.character(scenario_label))
+  }
+
   out <- list(
     start_time = as.character(format(start_time, "%Y-%m-%d %H:%M:%S")),
     end_time   = as.character(format(end_time,   "%Y-%m-%d %H:%M:%S")),
     inputs     = list(
+      scenario_label       = resolved_label,
       lc_t1_path           = lc_t1_path,
       initial_year         = initial_year,
       lc_lookup_table_path = lc_lookup_table_path,
@@ -1127,10 +1136,93 @@ run_sciendo_simulate_process <- function(lc_t1_path, initial_year, period_value,
   )
   
   if (!is.null(progress_callback)) progress_callback(0.9, "outputs generated and saved")
+  projected_years <- as.integer(initial_year) + seq_len(as.integer(n_rep)) * as.integer(period_value)
+  duration_secs <- as.numeric(difftime(end_time, start_time, units = "secs"))
+  write_sciendo_metadata(
+    output_dir        = output_dir,
+    scenario_label    = scenario_label,
+    initial_year      = initial_year,
+    projected_years   = projected_years,
+    lc_lookup_table   = lc_lookup_table,
+    lc_t1_path        = lc_t1_path,
+    zone_path         = zone_path,
+    zone_lookup_table = zone_lookup_table,
+    start_time        = format(start_time, "%Y-%m-%d %H:%M:%S"),
+    end_time          = format(end_time, "%Y-%m-%d %H:%M:%S"),
+    duration_seconds  = round(duration_secs, 2)
+  )
+
   if (!is.null(progress_callback)) progress_callback(1, "generate report")
   
-  generate_sciendo_simulate_report(output = out, dir = output_dir)
+  report_path <- generate_sciendo_simulate_report(output = out, dir = output_dir, lang = lang)
+  out$report_file <- report_path
   out
+}
+
+#' Write Scenario Metadata JSON
+#'
+#' Saves lightweight scenario metadata in `output_dir` so completed runs can
+#' be loaded cleanly into Compare Scenarios without altering existing outputs.
+#'
+#' @param output_dir Directory where simulation outputs are saved.
+#' @param scenario_label Optional scenario label; defaults to folder basename.
+#' @param initial_year Initial simulation year.
+#' @param projected_years Integer vector of projected years.
+#' @param lc_lookup_table Data frame of land cover classes and optional colors.
+#' @param lc_t1_path Optional path to the initial land cover raster.
+#' @param zone_path Optional path to the planning unit raster.
+#' @param zone_lookup_table Optional planning unit lookup data frame.
+#' @return Path to the written `sciendo_metadata.json` file.
+#' @export
+write_sciendo_metadata <- function(output_dir,
+                                   scenario_label = NULL,
+                                   initial_year,
+                                   projected_years,
+                                   lc_lookup_table,
+                                   lc_t1_path = NULL,
+                                   zone_path = NULL,
+                                   zone_lookup_table = NULL,
+                                   start_time = NULL,
+                                   end_time = NULL,
+                                   duration_seconds = NULL) {
+  if (!dir.exists(output_dir)) {
+    dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
+  }
+  lbl <- if (is.null(scenario_label) || !nzchar(trimws(as.character(scenario_label)))) {
+    basename(normalizePath(output_dir, mustWork = FALSE))
+  } else {
+    trimws(as.character(scenario_label))
+  }
+
+  format_duration <- function(secs) {
+    if (is.null(secs) || is.na(secs) || !is.numeric(secs)) return(NULL)
+    s <- round(secs)
+    hrs <- s %/% 3600
+    mins <- (s %% 3600) %/% 60
+    rem <- s %% 60
+    if (hrs > 0) sprintf("%dh %dm %ds", hrs, mins, rem)
+    else if (mins > 0) sprintf("%dm %ds", mins, rem)
+    else sprintf("%ds", rem)
+  }
+
+  meta <- list(
+    scenario_label    = lbl,
+    initial_year      = as.integer(initial_year),
+    projected_years   = as.integer(projected_years),
+    lc_lookup_table   = as.data.frame(lc_lookup_table, stringsAsFactors = FALSE),
+    lc_t1_path        = if (!is.null(lc_t1_path)) as.character(lc_t1_path) else "",
+    zone_path         = if (!is.null(zone_path)) as.character(zone_path) else "",
+    zone_lookup_table = if (!is.null(zone_lookup_table)) as.data.frame(zone_lookup_table, stringsAsFactors = FALSE) else NULL,
+    start_time        = if (!is.null(start_time)) as.character(start_time) else NULL,
+    end_time          = if (!is.null(end_time)) as.character(end_time) else NULL,
+    duration_seconds  = if (!is.null(duration_seconds)) as.numeric(duration_seconds) else NULL,
+    duration          = format_duration(duration_seconds),
+    created_at        = format(Sys.time(), "%Y-%m-%d %H:%M:%S")
+  )
+
+  meta_path <- file.path(output_dir, "sciendo_metadata.json")
+  jsonlite::write_json(meta, meta_path, auto_unbox = TRUE, pretty = TRUE)
+  meta_path
 }
 
 # ------------------------------------------------------- report generation ---
@@ -1144,28 +1236,35 @@ run_sciendo_simulate_process <- function(lc_t1_path, initial_year, period_value,
 #' @return Invisibly `NULL`; called for its side effects.
 #' @importFrom rmarkdown render
 #' @export
-generate_sciendo_simulate_report <- function(output, dir) {
+resolve_sciendo_report_template <- function(tmpl_name) {
+  template_candidates <- c(
+    file.path("..", "report_template", tmpl_name),
+    file.path("..", "..", "11_sciendo-simulate", "report_template", tmpl_name),
+    file.path("11_sciendo-simulate", "report_template", tmpl_name),
+    file.path(getwd(), "11_sciendo-simulate", "report_template", tmpl_name),
+    system.file("report_template", tmpl_name, package = "LUMENSR")
+  )
+  for (cand in template_candidates) {
+    if (nzchar(cand) && file.exists(cand)) return(cand)
+  }
+  NULL
+}
+
+generate_sciendo_simulate_report <- function(output, dir, lang = "id") {
   report_params <- list(
     start_time  = output$start_time,
     end_time    = output$end_time,
     inputs      = output$inputs,
     session_log = output$session_log
   )
-  template_candidates <- c(
-    "../report_template/sciendo_simulate_report_template_INA.Rmd",
-    "11_sciendo-simulate/report_template/sciendo_simulate_report_template_INA.Rmd",
-    file.path(getwd(), "11_sciendo-simulate/report_template/sciendo_simulate_report_template_INA.Rmd"),
-    system.file("report_template", "sciendo_simulate_report_template_INA.Rmd", package = "LUMENSR")
-  )
-  template_path <- NULL
-  for (cand in template_candidates) {
-    if (nzchar(cand) && file.exists(cand)) {
-      template_path <- cand
-      break
-    }
+  tmpl_name <- if (identical(tolower(lang), "en")) {
+    "sciendo_simulate_report_template.Rmd"
+  } else {
+    "sciendo_simulate_report_template_INA.Rmd"
   }
+  template_path <- resolve_sciendo_report_template(tmpl_name)
   if (is.null(template_path)) {
-    template_path <- "../report_template/sciendo_simulate_report_template_INA.Rmd"
+    template_path <- file.path("..", "report_template", tmpl_name)
   }
 
   output_file <- paste0("sciendo_simulate_report_", Sys.Date(), ".html")
@@ -1311,6 +1410,962 @@ plot_interactive_stacked_area <- function(luc_data_wide,
       yaxis = list(title = y_axis_label, range = c(0, 100)),
       legend = list(orientation = "h", x = 0.5, y = -0.2, xanchor = "center")
     )
+}
+
+#' Resolve Wide LULC Data and Colors for Default Charts
+#'
+#' Converts wide-format land use area data to long format with percentages and
+#' resolved hex colors from `cat_table$color_palette` or a contrasting palette.
+#'
+#' @param luc_data_wide Data frame in wide format (ID, class name, year columns).
+#' @param cat_table Optional lookup table with `color_palette`.
+#' @param class_col Land cover class column name.
+#' @param id_col ID column name.
+#' @return A list with `long_df`, `classes`, `years`, and `color_map`.
+resolve_lulc_colors <- function(n, existing = NULL) {
+  predefined_colors <- c(
+    "#006400", "#32CD32", "#66CDAA", "#D2691E", "#E6AB02", "#E6194B",
+    "#4E79A7", "#F28E2B", "#E15759", "#76B7B2", "#59A14F", "#EDC948",
+    "#B07AA1", "#FF9DA7", "#9C755F", "#4363D8", "#911EB4", "#008080",
+    "#F58231", "#46F0F0", "#F032E6", "#BCF60C", "#808000", "#A0522D"
+  )
+  fallback_cols <- if (n <= length(predefined_colors)) {
+    predefined_colors[seq_len(n)]
+  } else {
+    grDevices::colorRampPalette(predefined_colors)(n)
+  }
+  if (is.null(existing) || length(existing) == 0L) {
+    return(fallback_cols)
+  }
+  out <- as.character(existing)
+  if (length(out) < n) out <- c(out, rep(NA_character_, n - length(out)))
+  out <- out[seq_len(n)]
+  valid_hex <- !is.na(out) & grepl("^#[0-9A-Fa-f]{6}$", trimws(out))
+  out[!valid_hex] <- fallback_cols[!valid_hex]
+  trimws(out)
+}
+
+prepare_luc_long_with_colors <- function(luc_data_wide,
+                                         cat_table = NULL,
+                                         class_col = names(luc_data_wide)[2],
+                                         id_col = names(luc_data_wide)[1]) {
+  required_cols <- c(id_col, class_col)
+  clean_data_wide <- luc_data_wide %>%
+    dplyr::mutate(
+      dplyr::across(
+        -dplyr::all_of(required_cols),
+        ~ as.numeric(gsub(",", "", as.character(.x)))
+      )
+    )
+
+  classes <- unique(as.character(clean_data_wide[[class_col]]))
+  long_df <- clean_data_wide %>%
+    tidyr::pivot_longer(
+      cols      = -dplyr::all_of(required_cols),
+      names_to  = "Year",
+      values_to = "Area"
+    ) %>%
+    dplyr::mutate(
+      Class      = as.character(.data[[class_col]]),
+      ID_val     = .data[[id_col]],
+      Year_Clean = sub("^X(?=[0-9])", "", Year, perl = TRUE)
+    ) %>%
+    dplyr::group_by(Year_Clean) %>%
+    dplyr::mutate(
+      Total_Area = sum(Area, na.rm = TRUE),
+      Percentage = ifelse(Total_Area > 0, (Area / Total_Area) * 100, 0)
+    ) %>%
+    dplyr::ungroup()
+
+  color_map <- stats::setNames(resolve_lulc_colors(length(classes)), classes)
+
+  if (!is.null(cat_table) && "color_palette" %in% names(cat_table)) {
+    cat_id_col <- names(cat_table)[1]
+    cat_nm_col <- names(cat_table)[2]
+    for (cls in classes) {
+      idx_m <- which(as.character(cat_table[[cat_nm_col]]) == cls)
+      if (length(idx_m) == 0) {
+        cls_id <- unique(long_df$ID_val[long_df$Class == cls])
+        idx_m <- which(as.character(cat_table[[cat_id_col]]) %in% as.character(cls_id))
+      }
+      if (length(idx_m) > 0) {
+        col_val <- as.character(cat_table$color_palette[idx_m[1]])
+        if (!is.na(col_val) && grepl("^#[0-9A-Fa-f]{6}$", trimws(col_val))) {
+          color_map[cls] <- trimws(col_val)
+        }
+      }
+    }
+  }
+
+  list(
+    long_df   = long_df,
+    classes   = classes,
+    years     = unique(long_df$Year_Clean),
+    color_map = color_map
+  )
+}
+
+#' Multi-Line LULC Area Trajectory Chart (Default Report)
+#'
+#' Displays all LULC class area (ha) trajectories by default with lookup colors,
+#' an "All Classes" + per-class dropdown, and clickable legend toggling.
+#'
+#' @export
+build_sciendo_multiselect <- function(id, label, items, placeholder = "Pilih...", selected = character(0)) {
+  opts <- lapply(seq_along(items), function(i) {
+    val <- items[i]
+    chk <- if (val %in% selected) "checked" else NULL
+    htmltools::tags$label(
+      class = "sc-ms-item",
+      htmltools::tags$input(type = "checkbox", value = val, checked = chk),
+      htmltools::tags$span(val)
+    )
+  })
+  htmltools::tags$div(
+    class = "sc-ms-wrap",
+    id = id,
+    `data-placeholder` = placeholder,
+    htmltools::tags$span(class = "sc-ms-label", label),
+    htmltools::tags$div(
+      class = "sc-ms-box",
+      htmltools::tags$button(
+        type = "button",
+        class = "sc-ms-toggle",
+        htmltools::tags$span(class = "sc-ms-display", placeholder),
+        htmltools::tags$span(class = "sc-ms-caret", HTML("&#9662;"))
+      ),
+      htmltools::tags$div(class = "sc-ms-menu", opts)
+    )
+  )
+}
+
+sciendo_multiselect_assets <- function() {
+  htmltools::tags$div(
+    htmltools::tags$style(HTML("
+      .sc-ctrl-bar { display:flex; flex-wrap:nowrap; align-items:center; gap:10px; margin-bottom:10px; width:100%; }
+      .sc-ctrl-select { width:175px; flex:0 0 auto; height:34px; padding:4px 8px; font-size:13px; line-height:1.4; }
+      .sc-ms-wrap { display:inline-flex; align-items:center; gap:6px; position:relative; font-size:13px; flex:1 1 0; min-width:0; }
+      .sc-ms-label { font-weight:600; white-space:nowrap; margin:0; font-size:13px; }
+      .sc-ms-box { position:relative; flex:1 1 auto; min-width:120px; }
+      .sc-ms-toggle {
+        width:100%; height:34px; min-height:34px; padding:4px 8px; background:#fff; border:1px solid #ced4da;
+        border-radius:4px; display:flex; align-items:center; justify-content:space-between; gap:6px;
+        cursor:pointer; text-align:left; font-size:13px; color:#333;
+      }
+      .sc-ms-display { display:flex; flex-wrap:nowrap; gap:4px; align-items:center; overflow:hidden; flex:1; }
+      .sc-ms-chip {
+        background:#e9f2ff; color:#0b5ed7; border:1px solid #b6d4fe; border-radius:3px;
+        padding:1px 6px; font-size:12px; white-space:nowrap; max-width:140px; overflow:hidden; text-overflow:ellipsis;
+      }
+      .sc-ms-caret { color:#6c757d; flex-shrink:0; font-size:11px; }
+      .sc-ms-menu {
+        display:none; position:absolute; top:100%; left:0; right:0; z-index:9999; margin-top:2px;
+        background:#fff; border:1px solid #ced4da; border-radius:4px; box-shadow:0 4px 12px rgba(0,0,0,0.12);
+        max-height:240px; overflow-y:auto; padding:4px 0;
+      }
+      .sc-ms-box.open .sc-ms-menu { display:block; }
+      .sc-ms-item {
+        display:flex; align-items:center; gap:8px; padding:5px 10px; margin:0; cursor:pointer;
+        font-weight:400; font-size:13px; user-select:none;
+      }
+      .sc-ms-item:hover { background:#f1f3f5; }
+      .sc-ms-item input[type=checkbox] { margin:0; cursor:pointer; flex-shrink:0; }
+      .sc-ms-item.disabled { opacity:0.45; pointer-events:none; }
+      .sc-mrg-wrap { position:relative; display:inline-flex; align-items:center; flex:0 0 auto; }
+      .sc-mrg-btn {
+        height:34px; padding:4px 10px; font-size:13px; background:#fff; border:1px solid #ced4da;
+        border-radius:4px; cursor:pointer; color:#096456; font-weight:600; white-space:nowrap;
+        display:inline-flex; align-items:center; gap:5px;
+      }
+      .sc-mrg-btn:hover { background:#f1f5f9; border-color:#096456; }
+      .sc-mrg-pop {
+        display:none; position:absolute; top:100%; right:0; z-index:9999; margin-top:4px; width:290px;
+        background:#fff; border:1px solid #ced4da; border-radius:6px; box-shadow:0 6px 18px rgba(0,0,0,0.15);
+        padding:10px; font-size:13px;
+      }
+      .sc-mrg-wrap.open .sc-mrg-pop { display:block; }
+      .sc-mrg-pop-list { max-height:190px; overflow-y:auto; border:1px solid #e9ecef; border-radius:4px; margin:8px 0; }
+      .sc-mrg-chips { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:8px; }
+      .sc-mrg-chip {
+        display:inline-flex; align-items:center; gap:6px; padding:2px 8px; border-radius:12px;
+        font-size:12px; font-weight:500; color:#fff;
+      }
+      .sc-mrg-chip button {
+        background:none; border:none; color:#fff; cursor:pointer; padding:0; font-size:13px; line-height:1; opacity:0.85;
+      }
+      .sc-mrg-chip button:hover { opacity:1; }
+    ")),
+    htmltools::tags$script(HTML("
+      (function(){
+        if (window.__scMsBound) return;
+        window.__scMsBound = true;
+        window.__scMsGetSelected = function(wrap) {
+          if (!wrap) return [];
+          var res = [];
+          wrap.querySelectorAll('.sc-ms-menu input[type=checkbox]:checked').forEach(function(cb){ res.push(cb.value); });
+          return res;
+        };
+        window.__scMsRenderDisplay = function(wrap) {
+          if (!wrap) return;
+          var disp = wrap.querySelector('.sc-ms-display');
+          var ph = wrap.getAttribute('data-placeholder') || 'Pilih...';
+          var sel = window.__scMsGetSelected(wrap);
+          disp.innerHTML = '';
+          if (sel.length === 0) {
+            var sp = document.createElement('span');
+            sp.style.color = '#6c757d';
+            sp.textContent = ph;
+            disp.appendChild(sp);
+          } else {
+            sel.slice(0, 3).forEach(function(v){
+              var chip = document.createElement('span');
+              chip.className = 'sc-ms-chip';
+              chip.textContent = v;
+              chip.title = v;
+              disp.appendChild(chip);
+            });
+            if (sel.length > 3) {
+              var more = document.createElement('span');
+              more.className = 'sc-ms-chip';
+              more.textContent = '+' + (sel.length - 3);
+              disp.appendChild(more);
+            }
+          }
+        };
+        document.addEventListener('click', function(e) {
+          var toggle = e.target.closest('.sc-ms-toggle');
+          if (toggle) {
+            var box = toggle.closest('.sc-ms-box');
+            var wasOpen = box.classList.contains('open');
+            document.querySelectorAll('.sc-ms-box.open').forEach(function(b){ b.classList.remove('open'); });
+            if (!wasOpen) box.classList.add('open');
+            e.stopPropagation();
+            return;
+          }
+          if (!e.target.closest('.sc-ms-menu')) {
+            document.querySelectorAll('.sc-ms-box.open').forEach(function(b){ b.classList.remove('open'); });
+          }
+        });
+        document.addEventListener('change', function(e) {
+          if (e.target.matches('.sc-ms-menu input[type=checkbox]')) {
+            var wrap = e.target.closest('.sc-ms-wrap');
+            window.__scMsRenderDisplay(wrap);
+            wrap.dispatchEvent(new CustomEvent('sc:change', { bubbles: true, detail: { selected: window.__scMsGetSelected(wrap) } }));
+          }
+        });
+        document.addEventListener('DOMContentLoaded', function() {
+          document.querySelectorAll('.sc-ms-wrap').forEach(window.__scMsRenderDisplay);
+        });
+      })();
+    "))
+  )
+}
+
+plot_default_trajectory_lines <- function(luc_data_wide,
+                                          cat_table = NULL,
+                                          chart_title = "Projected LULC Area Trajectory",
+                                          all_label = "All Classes",
+                                          x_axis_label = "Year",
+                                          y_axis_label = "Area (ha)",
+                                          exclude_label = "Kecualikan kelas:",
+                                          merge_label = "Gabungkan kelas:",
+                                          merge_prefix = "Gabungan") {
+  prep <- prepare_luc_long_with_colors(luc_data_wide, cat_table = cat_table)
+  long_df <- prep$long_df
+  classes <- prep$classes
+  color_map <- prep$color_map
+
+  plot_id <- paste0("def-traj-", paste0(sample(c(letters, 0:9), 6), collapse = ""))
+  p <- plotly::plot_ly()
+  p$elementId <- plot_id
+  for (cls in classes) {
+    sub_df <- long_df[long_df$Class == cls, , drop = FALSE]
+    p <- p %>% plotly::add_trace(
+      x = sub_df$Year_Clean,
+      y = sub_df$Area,
+      type = "scatter",
+      mode = "lines+markers",
+      name = cls,
+      line = list(color = unname(color_map[cls]), width = 2.5),
+      marker = list(color = unname(color_map[cls]), size = 7),
+      customdata = sub_df$Percentage,
+      hovertemplate = paste0(
+        "<b>", cls, "</b><br>", x_axis_label, ": %{x}<br>",
+        y_axis_label, ": %{y:,.0f} (%{customdata:.1f}%)<extra></extra>"
+      )
+    )
+  }
+
+  p <- p %>% plotly::layout(
+    title = list(text = paste0(chart_title, " (", all_label, ")"), x = 0.02),
+    margin = list(t = 45, r = 20, b = 50),
+    xaxis = list(title = x_axis_label, type = "category"),
+    yaxis = list(title = y_axis_label, tickformat = ",", autorange = TRUE),
+    legend = list(orientation = "v", x = 1.02, y = 1)
+  )
+
+  sel_id <- paste0(plot_id, "-sel")
+  exc_id <- paste0(plot_id, "-exc")
+  mrg_id <- paste0(plot_id, "-mrg")
+
+  mrg_btn_id <- paste0(plot_id, "-mrg-btn")
+  mrg_pop_id <- paste0(plot_id, "-mrg-pop")
+  mrg_name_id <- paste0(plot_id, "-mrg-name")
+  mrg_add_id <- paste0(plot_id, "-mrg-add")
+  mrg_chips_id <- paste0(plot_id, "-mrg-chips")
+
+  is_en_lbl <- identical(all_label, "All Classes")
+  mrg_btn_txt <- if (is_en_lbl) "+ Merge classes" else "+ Gabungan kelas"
+  mrg_name_ph <- if (is_en_lbl) "Group name (e.g. Natural Forest)" else "Nama grup (mis. Hutan Alam)"
+  mrg_add_txt <- if (is_en_lbl) "Add Group" else "Tambah Grup"
+
+  opts <- c(
+    list(htmltools::tags$option(value = "ALL", all_label)),
+    lapply(seq_along(classes), function(i) htmltools::tags$option(value = i - 1L, classes[i]))
+  )
+
+  mrg_pop_items <- lapply(classes, function(cls) {
+    htmltools::tags$label(
+      class = "sc-ms-item",
+      htmltools::tags$input(type = "checkbox", value = cls),
+      htmltools::tags$span(cls)
+    )
+  })
+
+  ctrl_bar <- htmltools::tags$div(
+    class = "sc-ctrl-bar",
+    htmltools::tags$select(
+      id = sel_id,
+      class = "form-control input-sm sc-ctrl-select",
+      opts
+    ),
+    build_sciendo_multiselect(exc_id, exclude_label, classes, placeholder = all_label),
+    htmltools::tags$div(
+      class = "sc-mrg-wrap",
+      id = mrg_id,
+      htmltools::tags$button(type = "button", id = mrg_btn_id, class = "sc-mrg-btn", mrg_btn_txt),
+      htmltools::tags$div(
+        id = mrg_pop_id,
+        class = "sc-mrg-pop",
+        htmltools::tags$input(
+          type = "text", id = mrg_name_id, class = "form-control input-sm",
+          style = "width:100%; height:32px; font-size:13px;",
+          placeholder = mrg_name_ph
+        ),
+        htmltools::tags$div(class = "sc-mrg-pop-list", mrg_pop_items),
+        htmltools::tags$button(
+          type = "button", id = mrg_add_id,
+          class = "btn btn-primary btn-sm",
+          style = "width:100%; background:#096456; border-color:#096456; font-size:13px;",
+          mrg_add_txt
+        )
+      )
+    )
+  )
+  chips_bar <- htmltools::tags$div(id = mrg_chips_id, class = "sc-mrg-chips", style = "display:none;")
+
+  js_cfg <- paste0(
+    "var plotId = ", jsonlite::toJSON(plot_id, auto_unbox = TRUE), ";\n",
+    "var selId = ", jsonlite::toJSON(sel_id, auto_unbox = TRUE), ";\n",
+    "var excId = ", jsonlite::toJSON(exc_id, auto_unbox = TRUE), ";\n",
+    "var mrgId = ", jsonlite::toJSON(mrg_id, auto_unbox = TRUE), ";\n",
+    "var mrgBtnId = ", jsonlite::toJSON(mrg_btn_id, auto_unbox = TRUE), ";\n",
+    "var mrgNameId = ", jsonlite::toJSON(mrg_name_id, auto_unbox = TRUE), ";\n",
+    "var mrgAddId = ", jsonlite::toJSON(mrg_add_id, auto_unbox = TRUE), ";\n",
+    "var mrgChipsId = ", jsonlite::toJSON(mrg_chips_id, auto_unbox = TRUE), ";\n",
+    "var classes = ", jsonlite::toJSON(classes, auto_unbox = FALSE), ";\n",
+    "var chartTitle = ", jsonlite::toJSON(chart_title, auto_unbox = TRUE), ";\n",
+    "var allLabel = ", jsonlite::toJSON(all_label, auto_unbox = TRUE), ";\n",
+    "var mergePrefix = ", jsonlite::toJSON(merge_prefix, auto_unbox = TRUE), ";\n",
+    "var xLabel = ", jsonlite::toJSON(x_axis_label, auto_unbox = TRUE), ";\n",
+    "var yLabel = ", jsonlite::toJSON(y_axis_label, auto_unbox = TRUE), ";\n"
+  )
+
+  js_hook <- htmltools::tags$script(HTML(paste0(
+    "(function(){\n",
+    js_cfg,
+    "      var palette = ['#096456', '#D97706', '#2563EB', '#9333EA', '#DC2626', '#0D9488', '#4F46E5'];
+      var groups = [];
+
+      function usedInGroups() {
+        var used = {};
+        groups.forEach(function(g){ g.classes.forEach(function(c){ used[c] = true; }); });
+        return used;
+      }
+
+      function refreshBuilderOptions() {
+        var mrgWrap = document.getElementById(mrgId);
+        if (!mrgWrap) return;
+        var used = usedInGroups();
+        mrgWrap.querySelectorAll('.sc-mrg-pop-list .sc-ms-item').forEach(function(lbl){
+          var cb = lbl.querySelector('input[type=checkbox]');
+          if (used[cb.value]) {
+            cb.checked = false;
+            cb.disabled = true;
+            lbl.classList.add('disabled');
+          } else {
+            cb.disabled = false;
+            lbl.classList.remove('disabled');
+          }
+        });
+      }
+
+      function renderGroupChips() {
+        var box = document.getElementById(mrgChipsId);
+        if (!box) return;
+        box.innerHTML = '';
+        if (groups.length === 0) { box.style.display = 'none'; return; }
+        box.style.display = 'flex';
+        groups.forEach(function(g, idx){
+          var chip = document.createElement('span');
+          chip.className = 'sc-mrg-chip';
+          chip.style.background = g.color;
+          chip.title = g.classes.join(', ');
+          var txt = document.createElement('span');
+          txt.textContent = g.name + ' (' + g.classes.length + ')';
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.innerHTML = '&times;';
+          btn.onclick = function() {
+            groups.splice(idx, 1);
+            refreshBuilderOptions();
+            renderGroupChips();
+            applyTrajFilters();
+          };
+          chip.appendChild(txt);
+          chip.appendChild(btn);
+          box.appendChild(chip);
+        });
+      }
+
+      function applyTrajFilters() {
+        var el = document.getElementById(plotId);
+        var sel = document.getElementById(selId);
+        var excWrap = document.getElementById(excId);
+        if (!el || !window.Plotly || !el.data) return;
+
+        var selVal = sel ? sel.value : 'ALL';
+        var excluded = window.__scMsGetSelected(excWrap);
+        var groupedSet = usedInGroups();
+
+        if (el.data.length > classes.length) {
+          var delIdx = [];
+          for (var d = classes.length; d < el.data.length; d++) delIdx.push(d);
+          Plotly.deleteTraces(el, delIdx);
+        }
+
+        var vis = [];
+        for (var i = 0; i < classes.length; i++) {
+          var cls = classes[i];
+          var isExc = excluded.indexOf(cls) !== -1;
+          var isGrp = (selVal === 'ALL') && !!groupedSet[cls];
+          var isSel = (selVal === 'ALL') || (i === parseInt(selVal, 10));
+          vis.push(!isExc && !isGrp && isSel);
+        }
+        Plotly.restyle(el, {visible: vis});
+
+        if (selVal === 'ALL' && groups.length > 0 && el.data[0]) {
+          var xVals = el.data[0].x;
+          var tracesToAdd = [];
+          groups.forEach(function(g){
+            var activeCls = g.classes.filter(function(c){ return excluded.indexOf(c) === -1; });
+            if (activeCls.length === 0) return;
+            var ySum = xVals.map(function(){ return 0; });
+            var pctSum = xVals.map(function(){ return 0; });
+            activeCls.forEach(function(mc){
+              var idx = classes.indexOf(mc);
+              if (idx !== -1 && el.data[idx]) {
+                for (var k = 0; k < xVals.length; k++) {
+                  ySum[k] += Number(el.data[idx].y[k] || 0);
+                  if (el.data[idx].customdata) pctSum[k] += Number(el.data[idx].customdata[k] || 0);
+                }
+              }
+            });
+            tracesToAdd.push({
+              x: xVals,
+              y: ySum,
+              type: 'scatter',
+              mode: 'lines+markers',
+              name: g.name,
+              line: { color: g.color, width: 3 },
+              marker: { color: g.color, size: 8 },
+              customdata: pctSum,
+              hovertemplate: '<b>' + g.name + '</b><br>' + xLabel + ': %{x}<br>' + yLabel + ': %{y:,.0f} (%{customdata:.1f}%)<extra></extra>'
+            });
+          });
+          if (tracesToAdd.length > 0) Plotly.addTraces(el, tracesToAdd);
+        }
+
+        var selText = sel ? sel.options[sel.selectedIndex].text : allLabel;
+        Plotly.relayout(el, {
+          'title.text': chartTitle + ': ' + selText,
+          'yaxis.autorange': true
+        });
+
+        document.dispatchEvent(new CustomEvent('sciendo:excludeSync', { detail: { excluded: excluded } }));
+      }
+
+      document.addEventListener('DOMContentLoaded', function() {
+        var sel = document.getElementById(selId);
+        var excWrap = document.getElementById(excId);
+        var mrgWrap = document.getElementById(mrgId);
+        var mrgBtn = document.getElementById(mrgBtnId);
+        var mrgAdd = document.getElementById(mrgAddId);
+        var mrgName = document.getElementById(mrgNameId);
+
+        if (sel) sel.addEventListener('change', applyTrajFilters);
+        if (excWrap) excWrap.addEventListener('sc:change', applyTrajFilters);
+
+        if (mrgBtn && mrgWrap) {
+          mrgBtn.addEventListener('click', function(e) {
+            e.stopPropagation();
+            mrgWrap.classList.toggle('open');
+          });
+          document.addEventListener('click', function(e) {
+            if (!e.target.closest('#' + mrgId)) mrgWrap.classList.remove('open');
+          });
+        }
+
+        if (mrgAdd && mrgWrap) {
+          mrgAdd.addEventListener('click', function() {
+            var checked = [];
+            mrgWrap.querySelectorAll('.sc-mrg-pop-list input[type=checkbox]:checked').forEach(function(cb){
+              checked.push(cb.value);
+            });
+            if (checked.length === 0) return;
+            var rawName = mrgName ? mrgName.value.trim() : '';
+            var grpName = rawName || (mergePrefix + ' ' + (groups.length + 1));
+            var color = palette[groups.length % palette.length];
+            groups.push({ name: grpName, classes: checked, color: color });
+            if (mrgName) mrgName.value = '';
+            mrgWrap.classList.remove('open');
+            refreshBuilderOptions();
+            renderGroupChips();
+            applyTrajFilters();
+          });
+        }
+      });
+    })();
+  ")))
+
+  htmlwidgets::prependContent(p, htmltools::tagList(sciendo_multiselect_assets(), ctrl_bar, chips_bar, js_hook))
+}
+
+#' Horizontal Stacked Bar Landscape Composition Chart (Default Report)
+#'
+#' Displays all simulation years on the Y-axis as horizontal stacked bars in
+#' hectares, with percentage included in hover tooltips.
+#'
+#' @export
+plot_default_horizontal_composition <- function(luc_data_wide,
+                                                cat_table = NULL,
+                                                chart_title = "Landscape Composition Overview",
+                                                x_axis_label = "Area (ha)",
+                                                y_axis_label = "Year") {
+  prep <- prepare_luc_long_with_colors(luc_data_wide, cat_table = cat_table)
+  long_df <- prep$long_df
+  long_df$Year_Factor <- factor(long_df$Year_Clean, levels = rev(prep$years))
+  long_df$Class_Factor <- factor(long_df$Class, levels = prep$classes)
+
+  comp_id <- paste0("def-comp-", paste0(sample(c(letters, 0:9), 6), collapse = ""))
+  p <- plotly::plot_ly(
+    data = long_df,
+    x = ~Area,
+    y = ~Year_Factor,
+    color = ~Class_Factor,
+    colors = unname(prep$color_map[prep$classes]),
+    type = "bar",
+    orientation = "h",
+    customdata = ~Percentage,
+    hovertemplate = paste0("%{y}<br>%{fullData.name}: %{x:,.0f} ha (%{customdata:.1f}%)<extra></extra>")
+  ) %>%
+    plotly::layout(
+      barmode = "stack",
+      title = list(text = chart_title, x = 0.02),
+      margin = list(t = 45, r = 20, b = 50),
+      xaxis = list(title = x_axis_label, tickformat = ",", autorange = TRUE),
+      yaxis = list(title = y_axis_label),
+      legend = list(orientation = "v", x = 1.02, y = 1)
+    )
+  p$elementId <- comp_id
+
+  sync_js <- htmltools::tags$script(HTML(sprintf("
+    document.addEventListener('sciendo:excludeSync', function(e) {
+      var el = document.getElementById(%s);
+      if (!el || !window.Plotly || !el.data) return;
+      var excluded = (e.detail && e.detail.excluded) ? e.detail.excluded : [];
+      var vis = el.data.map(function(tr) {
+        return excluded.indexOf(tr.name) === -1;
+      });
+      Plotly.restyle(el, {visible: vis});
+      Plotly.relayout(el, {'xaxis.autorange': true});
+    });
+  ", jsonlite::toJSON(comp_id, auto_unbox = TRUE))))
+
+  htmlwidgets::prependContent(p, sync_js)
+}
+
+plot_default_landscape_tabs <- function(luc_data_wide,
+                                        cat_table = NULL,
+                                        traj_title = "Tren Luas Tutupan/Penggunaan Lahan Terproyeksi",
+                                        comp_title = "Gambaran Komposisi Lanskap",
+                                        tab_traj_label = "Grafik Tren Luas Tutupan/Penggunaan Lahan Terproyeksi",
+                                        tab_comp_label = "Gambaran Komposisi Lanskap",
+                                        all_label = "Semua Kelas",
+                                        x_year_label = "Tahun",
+                                        y_area_label = "Luas (ha)",
+                                        exclude_label = "Kecualikan kelas:",
+                                        merge_label = "Gabungkan kelas:",
+                                        merge_prefix = "Gabungan",
+                                        narration_text = NULL) {
+  prep <- prepare_luc_long_with_colors(luc_data_wide, cat_table = cat_table)
+  long_df <- prep$long_df
+  classes <- prep$classes
+  color_map <- prep$color_map
+
+  uid <- paste0(sample(c(letters, 0:9), 6), collapse = "")
+  plot_id <- paste0("sc-traj-", uid)
+  comp_id <- paste0("sc-comp-", uid)
+  sel_id  <- paste0("sc-sel-", uid)
+  exc_id  <- paste0("sc-exc-", uid)
+  mrg_id  <- paste0("sc-mrg-", uid)
+  mrg_btn_id   <- paste0("sc-mrg-btn-", uid)
+  mrg_name_id  <- paste0("sc-mrg-name-", uid)
+  mrg_add_id   <- paste0("sc-mrg-add-", uid)
+  mrg_chips_id <- paste0("sc-mrg-chips-", uid)
+  tab1_id <- paste0("sc-tab1-", uid)
+  tab2_id <- paste0("sc-tab2-", uid)
+
+  # 1. Trajectory Line Chart
+  p_traj <- plotly::plot_ly()
+  p_traj$elementId <- plot_id
+  for (cls in classes) {
+    sub_df <- long_df[long_df$Class == cls, , drop = FALSE]
+    p_traj <- p_traj %>% plotly::add_trace(
+      x = sub_df$Year_Clean,
+      y = sub_df$Area,
+      type = "scatter",
+      mode = "lines+markers",
+      name = cls,
+      line = list(color = unname(color_map[cls]), width = 2.5),
+      marker = list(color = unname(color_map[cls]), size = 7),
+      customdata = sub_df$Percentage,
+      hovertemplate = paste0(
+        "<b>", cls, "</b><br>", x_year_label, ": %{x}<br>",
+        y_area_label, ": %{y:,.0f} (%{customdata:.1f}%)<extra></extra>"
+      )
+    )
+  }
+  p_traj <- p_traj %>% plotly::layout(
+    title = list(text = paste0(traj_title, " (", all_label, ")"), x = 0.02),
+    margin = list(t = 45, r = 20, b = 50),
+    xaxis = list(title = x_year_label, type = "category"),
+    yaxis = list(title = y_area_label, tickformat = ",", autorange = TRUE),
+    legend = list(orientation = "v", x = 1.02, y = 1)
+  )
+
+  # 2. Composition Stacked Bar Chart
+  long_comp <- long_df
+  long_comp$Year_Factor <- factor(long_comp$Year_Clean, levels = rev(prep$years))
+  p_comp <- plotly::plot_ly()
+  p_comp$elementId <- comp_id
+  for (cls in classes) {
+    sub_df <- long_comp[long_comp$Class == cls, , drop = FALSE]
+    p_comp <- p_comp %>% plotly::add_trace(
+      x = sub_df$Area,
+      y = sub_df$Year_Factor,
+      type = "bar",
+      orientation = "h",
+      name = cls,
+      marker = list(color = unname(color_map[cls])),
+      customdata = sub_df$Percentage,
+      hovertemplate = paste0("%{y}<br>", cls, ": %{x:,.0f} ha (%{customdata:.1f}%)<extra></extra>")
+    )
+  }
+  p_comp <- p_comp %>% plotly::layout(
+    barmode = "stack",
+    title = list(text = comp_title, x = 0.02),
+    margin = list(t = 45, r = 20, b = 50),
+    xaxis = list(title = y_area_label, tickformat = ",", autorange = TRUE),
+    yaxis = list(title = x_year_label),
+    legend = list(orientation = "v", x = 1.02, y = 1)
+  )
+
+  is_en_lbl <- identical(all_label, "All Classes")
+  mrg_btn_txt <- if (is_en_lbl) "+ Merge classes" else "+ Gabungan kelas"
+  mrg_name_ph <- if (is_en_lbl) "Group name (e.g. Natural Forest)" else "Nama grup (mis. Hutan Alam)"
+  mrg_add_txt <- if (is_en_lbl) "Add Group" else "Tambah Grup"
+
+  opts <- c(
+    list(htmltools::tags$option(value = "ALL", all_label)),
+    lapply(seq_along(classes), function(i) htmltools::tags$option(value = i - 1L, classes[i]))
+  )
+  mrg_pop_items <- lapply(classes, function(cls) {
+    htmltools::tags$label(
+      class = "sc-ms-item",
+      htmltools::tags$input(type = "checkbox", value = cls),
+      htmltools::tags$span(cls)
+    )
+  })
+
+  ctrl_bar <- htmltools::tags$div(
+    class = "sc-ctrl-bar",
+    htmltools::tags$select(id = sel_id, class = "form-control input-sm sc-ctrl-select", opts),
+    build_sciendo_multiselect(exc_id, exclude_label, classes, placeholder = all_label),
+    htmltools::tags$div(
+      class = "sc-mrg-wrap", id = mrg_id,
+      htmltools::tags$button(type = "button", id = mrg_btn_id, class = "sc-mrg-btn", mrg_btn_txt),
+      htmltools::tags$div(
+        class = "sc-mrg-pop",
+        htmltools::tags$input(
+          type = "text", id = mrg_name_id, class = "form-control input-sm",
+          style = "width:100%; height:32px; font-size:13px;", placeholder = mrg_name_ph
+        ),
+        htmltools::tags$div(class = "sc-mrg-pop-list", mrg_pop_items),
+        htmltools::tags$button(
+          type = "button", id = mrg_add_id, class = "btn btn-primary btn-sm",
+          style = "width:100%; background:#096456; border-color:#096456; font-size:13px;", mrg_add_txt
+        )
+      )
+    )
+  )
+  chips_bar <- htmltools::tags$div(id = mrg_chips_id, class = "sc-mrg-chips", style = "display:none;")
+
+  tabs_ui <- htmltools::tags$div(
+    class = "tabbable",
+    htmltools::tags$ul(
+      class = "nav nav-tabs", role = "tablist",
+      htmltools::tags$li(
+        class = "active",
+        htmltools::tags$a(href = paste0("#", tab1_id), `data-toggle` = "tab", `data-bs-toggle` = "tab", `data-sc-plot` = plot_id, tab_traj_label)
+      ),
+      htmltools::tags$li(
+        htmltools::tags$a(href = paste0("#", tab2_id), `data-toggle` = "tab", `data-bs-toggle` = "tab", `data-sc-plot` = comp_id, tab_comp_label)
+      )
+    ),
+    htmltools::tags$div(
+      class = "tab-content", style = "padding-top:12px;",
+      htmltools::tags$div(id = tab1_id, class = "tab-pane active", p_traj),
+      htmltools::tags$div(id = tab2_id, class = "tab-pane", p_comp)
+    )
+  )
+
+  js_cfg <- paste0(
+    "var plotId = ", jsonlite::toJSON(plot_id, auto_unbox = TRUE), ",\n",
+    "    compId = ", jsonlite::toJSON(comp_id, auto_unbox = TRUE), ",\n",
+    "    selId = ", jsonlite::toJSON(sel_id, auto_unbox = TRUE), ",\n",
+    "    excId = ", jsonlite::toJSON(exc_id, auto_unbox = TRUE), ",\n",
+    "    mrgId = ", jsonlite::toJSON(mrg_id, auto_unbox = TRUE), ",\n",
+    "    mrgBtnId = ", jsonlite::toJSON(mrg_btn_id, auto_unbox = TRUE), ",\n",
+    "    mrgNameId = ", jsonlite::toJSON(mrg_name_id, auto_unbox = TRUE), ",\n",
+    "    mrgAddId = ", jsonlite::toJSON(mrg_add_id, auto_unbox = TRUE), ",\n",
+    "    mrgChipsId = ", jsonlite::toJSON(mrg_chips_id, auto_unbox = TRUE), ",\n",
+    "    classes = ", jsonlite::toJSON(classes, auto_unbox = FALSE), ",\n",
+    "    trajTitle = ", jsonlite::toJSON(traj_title, auto_unbox = TRUE), ",\n",
+    "    allLabel = ", jsonlite::toJSON(all_label, auto_unbox = TRUE), ",\n",
+    "    mergePrefix = ", jsonlite::toJSON(merge_prefix, auto_unbox = TRUE), ",\n",
+    "    xLabel = ", jsonlite::toJSON(x_year_label, auto_unbox = TRUE), ",\n",
+    "    yLabel = ", jsonlite::toJSON(y_area_label, auto_unbox = TRUE), ";\n"
+  )
+
+  js_hook <- htmltools::tags$script(HTML(paste0(
+    "(function(){\n",
+    js_cfg,
+    "      var palette = ['#096456', '#D97706', '#2563EB', '#9333EA', '#DC2626', '#0D9488', '#4F46E5'];
+      var groups = [];
+
+      function usedInGroups() {
+        var used = {};
+        groups.forEach(function(g){ g.classes.forEach(function(c){ used[c] = true; }); });
+        return used;
+      }
+
+      function refreshBuilderOptions() {
+        var mrgWrap = document.getElementById(mrgId);
+        if (!mrgWrap) return;
+        var used = usedInGroups();
+        mrgWrap.querySelectorAll('.sc-mrg-pop-list .sc-ms-item').forEach(function(lbl){
+          var cb = lbl.querySelector('input[type=checkbox]');
+          if (used[cb.value]) {
+            cb.checked = false; cb.disabled = true; lbl.classList.add('disabled');
+          } else {
+            cb.disabled = false; lbl.classList.remove('disabled');
+          }
+        });
+      }
+
+      function renderGroupChips() {
+        var box = document.getElementById(mrgChipsId);
+        if (!box) return;
+        box.innerHTML = '';
+        if (groups.length === 0) { box.style.display = 'none'; return; }
+        box.style.display = 'flex';
+        groups.forEach(function(g, idx){
+          var chip = document.createElement('span');
+          chip.className = 'sc-mrg-chip';
+          chip.style.background = g.color;
+          chip.title = g.classes.join(', ');
+          var txt = document.createElement('span');
+          txt.textContent = g.name + ' (' + g.classes.length + ')';
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.innerHTML = '&times;';
+          btn.onclick = function() {
+            groups.splice(idx, 1);
+            refreshBuilderOptions();
+            renderGroupChips();
+            applySharedFilters();
+          };
+          chip.appendChild(txt);
+          chip.appendChild(btn);
+          box.appendChild(chip);
+        });
+      }
+
+      function applySharedFilters() {
+        var elTraj = document.getElementById(plotId);
+        var elComp = document.getElementById(compId);
+        var sel = document.getElementById(selId);
+        var excWrap = document.getElementById(excId);
+        var selVal = sel ? sel.value : 'ALL';
+        var excluded = window.__scMsGetSelected(excWrap);
+        var groupedSet = usedInGroups();
+
+        if (elTraj && window.Plotly && elTraj.data) {
+          if (elTraj.data.length > classes.length) {
+            var delT = [];
+            for (var d = classes.length; d < elTraj.data.length; d++) delT.push(d);
+            Plotly.deleteTraces(elTraj, delT);
+          }
+          var visT = [];
+          for (var i = 0; i < classes.length; i++) {
+            var cls = classes[i];
+            visT.push(excluded.indexOf(cls) === -1 && !(selVal === 'ALL' && groupedSet[cls]) && (selVal === 'ALL' || i === parseInt(selVal, 10)));
+          }
+          Plotly.restyle(elTraj, {visible: visT});
+
+          if (selVal === 'ALL' && groups.length > 0 && elTraj.data[0]) {
+            var xVals = elTraj.data[0].x;
+            var addT = [];
+            groups.forEach(function(g){
+              var activeCls = g.classes.filter(function(c){ return excluded.indexOf(c) === -1; });
+              if (activeCls.length === 0) return;
+              var ySum = xVals.map(function(){ return 0; });
+              var pctSum = xVals.map(function(){ return 0; });
+              activeCls.forEach(function(mc){
+                var idx = classes.indexOf(mc);
+                if (idx !== -1 && elTraj.data[idx]) {
+                  for (var k = 0; k < xVals.length; k++) {
+                    ySum[k] += Number(elTraj.data[idx].y[k] || 0);
+                    if (elTraj.data[idx].customdata) pctSum[k] += Number(elTraj.data[idx].customdata[k] || 0);
+                  }
+                }
+              });
+              addT.push({
+                x: xVals, y: ySum, type: 'scatter', mode: 'lines+markers', name: g.name,
+                line: { color: g.color, width: 3 }, marker: { color: g.color, size: 8 },
+                customdata: pctSum,
+                hovertemplate: '<b>' + g.name + '</b><br>' + xLabel + ': %{x}<br>' + yLabel + ': %{y:,.0f} (%{customdata:.1f}%)<extra></extra>'
+              });
+            });
+            if (addT.length > 0) Plotly.addTraces(elTraj, addT);
+          }
+          var selText = sel ? sel.options[sel.selectedIndex].text : allLabel;
+          Plotly.relayout(elTraj, { 'title.text': trajTitle + ': ' + selText, 'yaxis.autorange': true });
+        }
+
+        if (elComp && window.Plotly && elComp.data) {
+          if (elComp.data.length > classes.length) {
+            var delC = [];
+            for (var d2 = classes.length; d2 < elComp.data.length; d2++) delC.push(d2);
+            Plotly.deleteTraces(elComp, delC);
+          }
+          var visC = [];
+          for (var j = 0; j < classes.length; j++) {
+            var clsC = classes[j];
+            visC.push(excluded.indexOf(clsC) === -1 && !groupedSet[clsC]);
+          }
+          Plotly.restyle(elComp, {visible: visC});
+
+          if (groups.length > 0 && elComp.data[0]) {
+            var yVals = elComp.data[0].y;
+            var addC = [];
+            groups.forEach(function(g){
+              var activeCls = g.classes.filter(function(c){ return excluded.indexOf(c) === -1; });
+              if (activeCls.length === 0) return;
+              var xSum = yVals.map(function(){ return 0; });
+              var pctSum = yVals.map(function(){ return 0; });
+              activeCls.forEach(function(mc){
+                var idx = classes.indexOf(mc);
+                if (idx !== -1 && elComp.data[idx]) {
+                  for (var k = 0; k < yVals.length; k++) {
+                    xSum[k] += Number(elComp.data[idx].x[k] || 0);
+                    if (elComp.data[idx].customdata) pctSum[k] += Number(elComp.data[idx].customdata[k] || 0);
+                  }
+                }
+              });
+              addC.push({
+                x: xSum, y: yVals, type: 'bar', orientation: 'h', name: g.name,
+                marker: { color: g.color }, customdata: pctSum,
+                hovertemplate: '%{y}<br>' + g.name + ': %{x:,.0f} ha (%{customdata:.1f}%)<extra></extra>'
+              });
+            });
+            if (addC.length > 0) Plotly.addTraces(elComp, addC);
+          }
+          Plotly.relayout(elComp, { 'xaxis.autorange': true });
+        }
+      }
+
+      document.addEventListener('DOMContentLoaded', function() {
+        var sel = document.getElementById(selId);
+        var excWrap = document.getElementById(excId);
+        var mrgWrap = document.getElementById(mrgId);
+        var mrgBtn = document.getElementById(mrgBtnId);
+        var mrgAdd = document.getElementById(mrgAddId);
+        var mrgName = document.getElementById(mrgNameId);
+
+        if (sel) sel.addEventListener('change', applySharedFilters);
+        if (excWrap) excWrap.addEventListener('sc:change', applySharedFilters);
+
+        if (mrgBtn && mrgWrap) {
+          mrgBtn.addEventListener('click', function(e) { e.stopPropagation(); mrgWrap.classList.toggle('open'); });
+          document.addEventListener('click', function(e) { if (!e.target.closest('#' + mrgId)) mrgWrap.classList.remove('open'); });
+        }
+        if (mrgAdd && mrgWrap) {
+          mrgAdd.addEventListener('click', function() {
+            var checked = [];
+            mrgWrap.querySelectorAll('.sc-mrg-pop-list input[type=checkbox]:checked').forEach(function(cb){ checked.push(cb.value); });
+            if (checked.length === 0) return;
+            var rawName = mrgName ? mrgName.value.trim() : '';
+            var grpName = rawName || (mergePrefix + ' ' + (groups.length + 1));
+            var color = palette[groups.length % palette.length];
+            groups.push({ name: grpName, classes: checked, color: color });
+            if (mrgName) mrgName.value = '';
+            mrgWrap.classList.remove('open');
+            refreshBuilderOptions();
+            renderGroupChips();
+            applySharedFilters();
+          });
+        }
+
+        document.querySelectorAll('a[data-sc-plot]').forEach(function(a){
+          a.addEventListener('click', function(){
+            var pid = a.getAttribute('data-sc-plot');
+            setTimeout(function(){
+              var pel = document.getElementById(pid);
+              if (pel && window.Plotly) Plotly.Plots.resize(pel);
+            }, 60);
+          });
+        });
+      });
+    })();
+  ")))
+
+  nar_ui <- if (!is.null(narration_text) && nzchar(narration_text)) {
+    htmltools::tags$p(class = "text-muted", style = "margin-bottom:10px;", narration_text)
+  } else NULL
+
+  htmltools::browsable(htmltools::tagList(sciendo_multiselect_assets(), nar_ui, ctrl_bar, chips_bar, tabs_ui, js_hook))
 }
 
 # ------------------------------------------------------------ raster utils ---
@@ -3400,4 +4455,499 @@ plot_multitemporal_raster_leaflet <- function(
   )
 
   return(widget_ui)
+}
+
+# ------------------------------------------------ scenario comparison utils ---
+
+#' Validate and Load 2-4 Simulation Output Folders (Pre-Flight Check)
+#'
+#' Checks directory existence, projected landscape GeoTIFFs, spatial geometry
+#' compatibility (CRS, extent, resolution, dimensions), and overlapping years.
+#' Reads `sciendo_metadata.json` when available, with best-effort fallback to
+#' `luc_projection` tables or raster IDs for older folders.
+#'
+#' @param scenario_specs List of `list(label = ..., dir = ...)` (2 to 4 items).
+#' @return A list with `status` (`"ok"`, `"warning"`, or `"error"`), `message`,
+#'   `scenarios`, `common_years`, `lc_lookup`, `lc_t1_path`, `zone_path`,
+#'   and `zone_lookup_table`.
+#' @export
+validate_and_load_scenarios <- function(scenario_specs,
+                                        override_lc_t1_path = NULL,
+                                        override_zone_path = NULL,
+                                        override_zone_lookup = NULL,
+                                        override_lc_lookup = NULL,
+                                        require_t1_pu = FALSE) {
+  if (is.null(scenario_specs) || length(scenario_specs) < 2L || length(scenario_specs) > 4L) {
+    return(list(status = "error", message = "Please provide between 2 and 4 scenario folders."))
+  }
+
+  loaded <- list()
+  warnings_vec <- character(0)
+  ref_rast <- NULL
+  lc_lookup <- NULL
+  lc_t1_path <- NULL
+  zone_path <- NULL
+  zone_lookup_table <- NULL
+
+  for (i in seq_along(scenario_specs)) {
+    spec <- scenario_specs[[i]]
+    d <- trimws(as.character(spec$dir %||% ""))
+    lbl <- trimws(as.character(spec$label %||% ""))
+
+    if (!nzchar(d) || !dir.exists(d)) {
+      return(list(status = "error", message = sprintf("Scenario %d folder does not exist: %s", i, d)))
+    }
+
+    tifs <- list.files(d, pattern = "^landscape\\d{4}\\.tif$", full.names = TRUE)
+    if (length(tifs) == 0L) {
+      return(list(status = "error", message = sprintf("Scenario %d (%s) has no landscape{YYYY}.tif files.", i, basename(d))))
+    }
+
+    yrs <- as.integer(sub("^landscape(\\d{4})\\.tif$", "\\1", basename(tifs)))
+    ord <- order(yrs)
+    tifs <- tifs[ord]
+    yrs <- yrs[ord]
+    names(tifs) <- as.character(yrs)
+
+    meta_file <- file.path(d, "sciendo_metadata.json")
+    meta <- NULL
+    if (file.exists(meta_file)) {
+      meta <- tryCatch(jsonlite::fromJSON(meta_file), error = function(e) NULL)
+    }
+
+    if (!nzchar(lbl)) {
+      lbl <- if (!is.null(meta$scenario_label) && nzchar(meta$scenario_label)) meta$scenario_label else basename(d)
+    }
+
+    r_first <- terra::rast(tifs[[1]])
+    if (is.null(ref_rast)) {
+      ref_rast <- r_first
+    } else {
+      geom_ok <- tryCatch(
+        terra::compareGeom(ref_rast, r_first, stopOnError = FALSE, messages = FALSE),
+        error = function(e) FALSE
+      )
+      if (!isTRUE(geom_ok)) {
+        return(list(
+          status = "error",
+          message = sprintf("Spatial geometry/CRS mismatch between Scenario 1 and Scenario %d (%s).", i, lbl)
+        ))
+      }
+    }
+
+    if (is.null(lc_lookup) && !is.null(meta$lc_lookup_table)) {
+      lc_lookup <- as.data.frame(meta$lc_lookup_table, stringsAsFactors = FALSE)
+    }
+    if (is.null(lc_t1_path) && !is.null(meta$lc_t1_path) && nzchar(meta$lc_t1_path) && file.exists(meta$lc_t1_path)) {
+      lc_t1_path <- meta$lc_t1_path
+    }
+    if (is.null(zone_path) && !is.null(meta$zone_path) && nzchar(meta$zone_path) && file.exists(meta$zone_path)) {
+      zone_path <- meta$zone_path
+    }
+    if (is.null(zone_lookup_table) && !is.null(meta$zone_lookup_table)) {
+      zone_lookup_table <- as.data.frame(meta$zone_lookup_table, stringsAsFactors = FALSE)
+    }
+
+    if (is.null(meta)) {
+      warnings_vec <- c(warnings_vec, sprintf("Scenario %d (%s) has no sciendo_metadata.json; using best-effort fallback.", i, lbl))
+    }
+
+    loaded[[i]] <- list(
+      label = lbl,
+      dir   = d,
+      years = yrs,
+      tifs  = tifs,
+      meta  = meta
+    )
+  }
+
+  if (!is.null(override_lc_lookup) && is.data.frame(override_lc_lookup) && nrow(override_lc_lookup) > 0L) {
+    lc_lookup <- as.data.frame(override_lc_lookup, stringsAsFactors = FALSE)
+  }
+
+  # Best-effort fallback for lc_lookup if no scenario had metadata or override
+  if (is.null(lc_lookup)) {
+    first_dir <- loaded[[1]]$dir
+    xlsx_f <- file.path(first_dir, "luc_projection.xlsx")
+    csv_f  <- file.path(first_dir, "luc_projection.csv")
+    if (file.exists(xlsx_f) && requireNamespace("openxlsx2", quietly = TRUE)) {
+      df_tmp <- tryCatch(openxlsx2::read_xlsx(xlsx_f), error = function(e) NULL)
+      if (!is.null(df_tmp) && ncol(df_tmp) >= 2L) {
+        lc_lookup <- data.frame(ID_LC = df_tmp[[1]], LC = df_tmp[[2]], stringsAsFactors = FALSE)
+      }
+    } else if (file.exists(csv_f)) {
+      df_tmp <- tryCatch(utils::read.csv(csv_f, stringsAsFactors = FALSE), error = function(e) NULL)
+      if (!is.null(df_tmp) && ncol(df_tmp) >= 2L) {
+        lc_lookup <- data.frame(ID_LC = df_tmp[[1]], LC = df_tmp[[2]], stringsAsFactors = FALSE)
+      }
+    }
+  }
+  if (is.null(lc_lookup)) {
+    u_ids <- sort(unique(terra::values(ref_rast, na.rm = TRUE)))
+    lc_lookup <- data.frame(ID_LC = u_ids, LC = paste("Class", u_ids), stringsAsFactors = FALSE)
+  }
+
+  # Normalize lookup column names & preserve valid user colors (fill only NA/invalid)
+  names(lc_lookup)[1:2] <- c("ID", "Category")
+  lc_lookup$ID <- as.integer(lc_lookup$ID)
+  lc_lookup$Category <- as.character(lc_lookup$Category)
+  existing_cols <- if ("color_palette" %in% names(lc_lookup)) lc_lookup$color_palette else NULL
+  lc_lookup$color_palette <- resolve_lulc_colors(nrow(lc_lookup), existing = existing_cols)
+
+  # Ensure unique scenario labels to prevent collisions in overlays and pivot_wider
+  raw_labels <- vapply(loaded, `[[`, character(1), "label")
+  if (anyDuplicated(raw_labels)) {
+    uniq_labels <- make.unique(raw_labels, sep = " #")
+    for (idx_l in seq_along(loaded)) {
+      loaded[[idx_l]]$label <- uniq_labels[idx_l]
+    }
+    warnings_vec <- c(warnings_vec, "Duplicate scenario labels detected; disambiguated automatically.")
+  }
+
+  common_years <- sort(Reduce(base::intersect, lapply(loaded, `[[`, "years")))
+  if (length(common_years) == 0L) {
+    return(list(status = "error", message = "No overlapping projection years found across the selected scenarios."))
+  }
+
+  all_same_years <- all(vapply(loaded, function(x) setequal(x$years, common_years), logical(1)))
+  if (!all_same_years) {
+    warnings_vec <- c(
+      warnings_vec,
+      sprintf("Projection horizons differ across scenarios; comparing on common overlapping years: %s.", paste(common_years, collapse = ", "))
+    )
+  }
+
+  if (!is.null(override_lc_t1_path) && nzchar(override_lc_t1_path) && file.exists(override_lc_t1_path)) {
+    lc_t1_path <- override_lc_t1_path
+  }
+  if (!is.null(override_zone_path) && nzchar(override_zone_path) && file.exists(override_zone_path)) {
+    zone_path <- override_zone_path
+  }
+  if (!is.null(override_zone_lookup)) {
+    zone_lookup_table <- override_zone_lookup
+  }
+
+  if (isTRUE(require_t1_pu)) {
+    missing_lbls <- character(0)
+    if (is.null(lc_t1_path) || !nzchar(lc_t1_path) || !file.exists(lc_t1_path)) {
+      missing_lbls <- c(missing_lbls, "Initial LULC Map (T1)")
+    }
+    if (is.null(zone_path) || !nzchar(zone_path) || !file.exists(zone_path)) {
+      missing_lbls <- c(missing_lbls, "Planning Unit Map")
+    }
+    if (length(missing_lbls) > 0L) {
+      return(list(
+        status = "error",
+        message = sprintf("Missing required baseline input(s): %s. Please upload them above or ensure they are in scenario metadata.", paste(missing_lbls, collapse = " & "))
+      ))
+    }
+  }
+
+  if (!is.null(lc_t1_path) && nzchar(lc_t1_path) && file.exists(lc_t1_path)) {
+    t1_ok <- tryCatch(
+      terra::compareGeom(ref_rast, terra::rast(lc_t1_path), stopOnError = FALSE, messages = FALSE),
+      error = function(e) FALSE
+    )
+    if (!isTRUE(t1_ok)) {
+      return(list(status = "error", message = "Initial LULC Map (T1) spatial geometry/CRS does not match the scenario rasters."))
+    }
+  }
+
+  if (!is.null(zone_path) && nzchar(zone_path) && file.exists(zone_path)) {
+    pu_ok <- tryCatch(
+      terra::compareGeom(ref_rast, terra::rast(zone_path), stopOnError = FALSE, messages = FALSE),
+      error = function(e) FALSE
+    )
+    if (!isTRUE(pu_ok)) {
+      return(list(status = "error", message = "Planning Unit Map spatial geometry/CRS does not match the scenario rasters."))
+    }
+  }
+
+  status <- if (length(warnings_vec) > 0L) "warning" else "ok"
+  msg <- if (status == "ok") {
+    sprintf("Success: %d scenarios, %d overlapping years (%s).",
+            length(loaded), length(common_years), paste(common_years, collapse = ", "))
+  } else {
+    paste(unique(warnings_vec), collapse = " ")
+  }
+
+  initial_year <- NULL
+  for (s_item in loaded) {
+    if (!is.null(s_item$meta$initial_year) && !is.na(suppressWarnings(as.integer(s_item$meta$initial_year)))) {
+      initial_year <- as.integer(s_item$meta$initial_year)
+      break
+    }
+  }
+  if (is.null(initial_year) && !is.null(lc_t1_path) && nzchar(lc_t1_path)) {
+    det_yr <- extract_year_from_filename(basename(lc_t1_path))
+    if (!is.na(det_yr)) initial_year <- as.integer(det_yr)
+  }
+
+  list(
+    status            = status,
+    message           = msg,
+    scenarios         = loaded,
+    initial_year      = initial_year,
+    common_years      = common_years,
+    lc_lookup         = lc_lookup,
+    lc_t1_path        = lc_t1_path,
+    zone_path         = zone_path,
+    zone_lookup_table = zone_lookup_table
+  )
+}
+
+#' Build Landscape, Planning-Unit, and Raster Payloads for Scenario Comparison
+#'
+#' @param validated List returned by `validate_and_load_scenarios()`.
+#' @return A list containing `landscape_df`, `pu_df`, `scen_uris`, `bounds`,
+#'   `years`, `scenarios`, and `lc_lookup`.
+#' @export
+build_comparison_data <- function(validated) {
+  common_years <- as.character(validated$common_years)
+  lc_lookup <- validated$lc_lookup
+  scenarios <- vapply(validated$scenarios, `[[`, character(1), "label")
+
+  has_t1 <- !is.null(validated$lc_t1_path) && nzchar(validated$lc_t1_path) && file.exists(validated$lc_t1_path)
+  init_yr_chr <- if (!is.null(validated$initial_year) && !is.na(validated$initial_year)) {
+    as.character(validated$initial_year)
+  } else {
+    NULL
+  }
+  include_t1 <- has_t1 && !is.null(init_yr_chr) && !(init_yr_chr %in% common_years)
+  all_years <- if (include_t1) c(init_yr_chr, common_years) else common_years
+
+  first_r <- terra::rast(validated$scenarios[[1]]$tifs[[common_years[1]]])
+  conv_ha <- calc_res_conv_factor_to_ha(first_r)
+
+  land_rows <- list()
+  pu_rows <- list()
+  scen_uris <- list()
+  id_uris <- list()
+
+  zone_r <- NULL
+  if (!is.null(validated$zone_path) && file.exists(validated$zone_path)) {
+    zone_r <- tryCatch(terra::rast(validated$zone_path), error = function(e) NULL)
+  }
+
+  # Reclassify lookup IDs to sequential 1..K for exact R/G hover ID encoding
+  lc_lookup <- lc_lookup[order(lc_lookup$ID), , drop = FALSE]
+  reclass_mat <- cbind(lc_lookup$ID, seq_len(nrow(lc_lookup)))
+  pal_fn <- leaflet::colorFactor(
+    palette = lc_lookup$color_palette,
+    domain = lc_lookup$ID,
+    na.color = "#00000000",
+    alpha = TRUE
+  )
+
+  bounds <- NULL
+  dims <- NULL
+
+  encode_raster_overlays <- function(r_in) {
+    r_4326 <- r_in
+    if (!grepl("longlat|4326", terra::crs(r_in, proj = TRUE), ignore.case = TRUE)) {
+      if (terra::ncol(r_4326) > 1200 || terra::nrow(r_4326) > 1200) {
+        fact <- max(2L, ceiling(max(terra::ncol(r_4326), terra::nrow(r_4326)) / 900))
+        r_4326 <- terra::aggregate(r_4326, fact = fact, fun = "modal")
+      }
+      r_4326 <- terra::project(r_4326, "EPSG:4326", method = "near")
+    }
+    nc_4326 <- terra::ncol(r_4326)
+    nr_4326 <- terra::nrow(r_4326)
+    if (is.null(bounds)) {
+      ext_v <- unname(as.vector(terra::ext(r_4326)))
+      bounds <<- list(c(ext_v[3], ext_v[1]), c(ext_v[4], ext_v[2]))
+      dims <<- list(width = nc_4326, height = nr_4326)
+    }
+
+    vals <- terra::values(r_4326, mat = FALSE)
+    cols <- pal_fn(vals)
+    rgba <- as.raw(grDevices::col2rgb(cols, alpha = TRUE))
+    dim(rgba) <- c(4, nc_4326, nr_4326)
+    vis_uri <- xfun::base64_uri(png::writePNG(rgba), "image/png")
+
+    r_rec <- terra::classify(r_4326, reclass_mat, others = NA)
+    rec_vals <- terra::values(r_rec, mat = FALSE)
+    is_valid <- !is.na(rec_vals) & (rec_vals > 0)
+    id_mat <- matrix(as.raw(0), nrow = 4, ncol = length(rec_vals))
+    if (any(is_valid)) {
+      v_sub <- as.integer(rec_vals[is_valid])
+      id_mat[1, is_valid] <- as.raw(v_sub %% 256L)
+      id_mat[2, is_valid] <- as.raw((v_sub %/% 256L) %% 256L)
+      id_mat[4, is_valid] <- as.raw(255L)
+    }
+    dim(id_mat) <- c(4, nc_4326, nr_4326)
+    id_uri <- xfun::base64_uri(png::writePNG(id_mat), "image/png")
+    list(vis = vis_uri, id = id_uri)
+  }
+
+  t1_ov <- NULL
+  t1_fq <- NULL
+  t1_ct <- NULL
+  if (include_t1) {
+    r_t1 <- terra::rast(validated$lc_t1_path)
+    t1_ov <- encode_raster_overlays(r_t1)
+    t1_fq <- terra::freq(r_t1)
+    if (!is.null(zone_r)) {
+      t1_ct <- tryCatch(terra::crosstab(c(zone_r, r_t1), long = TRUE), error = function(e) NULL)
+    }
+  }
+
+  for (s_obj in validated$scenarios) {
+    s_name <- s_obj$label
+    scen_uris[[s_name]] <- list()
+    id_uris[[s_name]] <- list()
+
+    if (include_t1) {
+      scen_uris[[s_name]][[init_yr_chr]] <- t1_ov$vis
+      id_uris[[s_name]][[init_yr_chr]] <- t1_ov$id
+      if (!is.null(t1_fq) && nrow(t1_fq) > 0L) {
+        land_rows[[length(land_rows) + 1L]] <- data.frame(
+          Scenario = s_name,
+          Year     = as.integer(init_yr_chr),
+          ID       = as.integer(t1_fq$value),
+          Area_ha  = as.numeric(t1_fq$count) * conv_ha,
+          stringsAsFactors = FALSE
+        )
+      }
+      if (!is.null(t1_ct) && nrow(t1_ct) > 0L) {
+        ct <- t1_ct
+        names(ct)[1:3] <- c("PU", "ID", "Count")
+        ct$PU <- as.integer(ct$PU)
+        ct$ID <- as.integer(ct$ID)
+        ct$Area_ha <- as.numeric(ct$Count) * conv_ha
+        ct$Scenario <- s_name
+        ct$Year <- as.integer(init_yr_chr)
+        pu_rows[[length(pu_rows) + 1L]] <- ct[, c("PU", "ID", "Area_ha", "Scenario", "Year")]
+      }
+    }
+
+    for (yr in common_years) {
+      r_yr <- terra::rast(s_obj$tifs[[yr]])
+      fq <- terra::freq(r_yr)
+      if (!is.null(fq) && nrow(fq) > 0L) {
+        land_rows[[length(land_rows) + 1L]] <- data.frame(
+          Scenario = s_name,
+          Year     = as.integer(yr),
+          ID       = as.integer(fq$value),
+          Area_ha  = as.numeric(fq$count) * conv_ha,
+          stringsAsFactors = FALSE
+        )
+      }
+
+      if (!is.null(zone_r)) {
+        ct <- tryCatch(terra::crosstab(c(zone_r, r_yr), long = TRUE), error = function(e) NULL)
+        if (!is.null(ct) && nrow(ct) > 0L) {
+          names(ct)[1:3] <- c("PU", "ID", "Count")
+          ct$PU <- as.integer(ct$PU)
+          ct$ID <- as.integer(ct$ID)
+          ct$Area_ha <- as.numeric(ct$Count) * conv_ha
+          ct$Scenario <- s_name
+          ct$Year <- as.integer(yr)
+          pu_rows[[length(pu_rows) + 1L]] <- ct[, c("PU", "ID", "Area_ha", "Scenario", "Year")]
+        }
+      }
+
+      ov <- encode_raster_overlays(r_yr)
+      scen_uris[[s_name]][[yr]] <- ov$vis
+      id_uris[[s_name]][[yr]] <- ov$id
+    }
+  }
+
+  landscape_df <- dplyr::bind_rows(land_rows) %>%
+    dplyr::group_by(Scenario, Year) %>%
+    dplyr::mutate(
+      Total_ha = sum(Area_ha, na.rm = TRUE),
+      Pct = ifelse(Total_ha > 0, (Area_ha / Total_ha) * 100, 0)
+    ) %>%
+    dplyr::ungroup() %>%
+    dplyr::left_join(lc_lookup[, c("ID", "Category", "color_palette")], by = "ID")
+
+  pu_df <- if (length(pu_rows) > 0L) {
+    df_p <- dplyr::bind_rows(pu_rows) %>%
+      dplyr::left_join(lc_lookup[, c("ID", "Category")], by = "ID")
+    if (!is.null(validated$zone_lookup_table) && ncol(validated$zone_lookup_table) >= 2L) {
+      zt <- validated$zone_lookup_table[, 1:2]
+      names(zt) <- c("PU", "PU_Name")
+      zt$PU <- as.integer(zt$PU)
+      df_p <- df_p %>% dplyr::left_join(zt, by = "PU")
+      df_p$PU_Name[is.na(df_p$PU_Name)] <- paste("PU", df_p$PU[is.na(df_p$PU_Name)])
+    } else {
+      df_p$PU_Name <- paste("PU", df_p$PU)
+    }
+    df_p
+  } else {
+    data.frame()
+  }
+
+  lookup_list <- lapply(seq_len(nrow(lc_lookup)), function(i) {
+    list(
+      reclass_id = i,
+      id         = lc_lookup$ID[i],
+      name       = lc_lookup$Category[i],
+      color      = lc_lookup$color_palette[i]
+    )
+  })
+
+  list(
+    landscape_df = landscape_df,
+    pu_df        = pu_df,
+    scen_uris    = scen_uris,
+    id_uris      = id_uris,
+    lookup_list  = lookup_list,
+    dims         = dims,
+    bounds       = bounds,
+    years        = all_years,
+    scenarios    = scenarios,
+    lc_lookup    = lc_lookup
+  )
+}
+
+#' Render the SCIENDO Scenario Comparison Report
+#'
+#' @param validated List returned by `validate_and_load_scenarios()`.
+#' @param output_dir Output directory for the rendered HTML report.
+#' @param lang Language code (`"id"` or `"en"`).
+#' @return Full path to the generated HTML report.
+#' @export
+generate_sciendo_compare_report <- function(validated, output_dir, lang = "id") {
+  start_time <- format(Sys.time(), "%Y-%m-%d %H:%M:%S")
+  comp_data <- build_comparison_data(validated)
+  end_time <- format(Sys.time(), "%Y-%m-%d %H:%M:%S")
+
+  tmpl_name <- "sciendo_compare_report_template.Rmd"
+  template_path <- resolve_sciendo_report_template(tmpl_name)
+  if (is.null(template_path)) {
+    stop("Comparison report template not found: ", tmpl_name)
+  }
+
+  if (!dir.exists(output_dir)) {
+    dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
+  }
+
+  output_file <- paste0("sciendo_compare_report_", Sys.Date(), ".html")
+  out_path <- file.path(output_dir, output_file)
+  render_tmp <- tempfile("sciendo_cmp_rmd_")
+  dir.create(render_tmp, recursive = TRUE, showWarnings = FALSE)
+  on.exit(unlink(render_tmp, recursive = TRUE), add = TRUE)
+
+  rmarkdown::render(
+    input             = template_path,
+    output_file       = output_file,
+    output_dir        = render_tmp,
+    intermediates_dir = render_tmp,
+    params            = list(
+      comp_data   = comp_data,
+      validated   = validated,
+      lang        = lang,
+      start_time  = start_time,
+      end_time    = end_time,
+      session_log = format_session_info_table()
+    ),
+    quiet = TRUE
+  )
+  rendered_tmp_file <- file.path(render_tmp, output_file)
+  if (!file.copy(rendered_tmp_file, out_path, overwrite = TRUE)) {
+    stop("Failed to copy rendered comparison report to: ", out_path)
+  }
+  out_path
 }

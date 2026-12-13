@@ -145,3 +145,5 @@ err_ego_temp_read_notif,"Gagal membaca berkas sementara DINAMICA EGO (EGOTmp_*.e
 notif_prefilled_title,Input Terisi Otomatis dari SCIENDO Train
 notif_prefilled_body,"Periksa kembali berkas input di panel kiri. Anda dapat mengubah berkas atau folder input sesuai kebutuhan simulasi."
 prefill_badge_prefix,Terisi dari Train:
+lbl_scenario_label,Nama Skenario (Opsional)
+ph_scenario_label,Default mengikuti nama folder output

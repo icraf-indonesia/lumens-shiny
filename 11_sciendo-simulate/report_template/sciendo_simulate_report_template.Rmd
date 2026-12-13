@@ -55,10 +55,19 @@ conflict_prefer("select", "dplyr")
 <summary>Click here for Analysis Log</summary>
 
 ```{r analysis-log, echo=FALSE}
+duration_str <- tryCatch({
+  secs <- as.numeric(difftime(as.POSIXct(params$end_time), as.POSIXct(params$start_time), units = "secs"))
+  s <- round(secs)
+  hrs <- s %/% 3600; mins <- (s %% 3600) %/% 60; rem <- s %% 60
+  if (hrs > 0) sprintf("%dh %dm %ds", hrs, mins, rem) else if (mins > 0) sprintf("%dm %ds", mins, rem) else sprintf("%ds", rem)
+}, error = function(e) "N/A")
+
 analysis_log <- tribble(
   ~Category,                       ~Details,
   "Analysis Start",                params$start_time,
   "Analysis End",                  params$end_time,
+  "Processing Duration",           duration_str,
+  "Scenario Name",                 if (!is.null(params$inputs$scenario_label) && nzchar(params$inputs$scenario_label)) params$inputs$scenario_label else basename(params$inputs$output_dir),
   "Input Data and Parameters",     "",
   "1. Landcover map initial",      params$inputs$lc_t1_path,
   "2. Planning unit",              params$inputs$zone_path,
@@ -81,6 +90,8 @@ analysis_log %>% kbl(caption = "Analysis Log", escape = FALSE) %>%
 
 # Summary
 
+**Scenario:** `r if (!is.null(params$inputs$scenario_label) && nzchar(params$inputs$scenario_label)) params$inputs$scenario_label else basename(params$inputs$output_dir)`
+
 Land use change simulation results are based on the `r params$inputs$rep` iteration input and save as raster map (GeoTIFF) with the unique name `landscape{n-th}.tif`.
 
 # Module brief description
@@ -95,6 +106,7 @@ Land use change simulation results are based on the `r params$inputs$rep` iterat
 
 ```{r Land-Use/Cover Map T1, echo=FALSE, message=FALSE, warning=FALSE}
 df_lc <- read.csv(params$inputs$lc_lookup_table_path)
+df_lc <- df_lc[order(suppressWarnings(as.numeric(as.character(df_lc[, 1])))), , drop = FALSE]
 #=Load landuse for two time periods
 lc_t1 <- params$inputs$lc_t1_path %>% rast() %>%
   add_legend_to_categorical_raster(., lookup_table = df_lc)
@@ -213,15 +225,29 @@ write.table(lc_freq_table_export,
 )
 ```
 
-### Projected Land Use/Cover Area Chart
-```{r Stacked Area Chart, echo=FALSE, message=FALSE, warning=FALSE}
-plot_interactive_stacked_area(lc_freq_table_export, cat_table = df_lc)
+```{r Landscape Charts Tabs, echo=FALSE, message=FALSE, warning=FALSE}
+plot_default_landscape_tabs(
+  lc_freq_table_export,
+  cat_table = df_lc,
+  traj_title = "Projected Land Use/Cover Area Trajectory",
+  comp_title = "Landscape Composition Overview",
+  tab_traj_label = "Projected Land Use/Cover Area Trajectory",
+  tab_comp_label = "Landscape Composition Overview",
+  all_label = "All Classes",
+  x_year_label = "Year",
+  y_area_label = "Area (ha)",
+  exclude_label = "Exclude classes:",
+  merge_label = "Merge classes:",
+  merge_prefix = "Merged",
+  narration_text = "This section presents projected land use/cover area trends and landscape composition; use the controls below to exclude or merge classes as needed."
+)
 ```
 
 ### Projected Land Use/Cover Area Lookup Table
 ```{r Projected LULCC Table, echo=FALSE, message=FALSE, warning=FALSE}
-DT::datatable(lc_freq_table) %>%
-  DT::formatRound(columns = which(sapply(lc_freq_table, is.numeric)), digits = 1)
+lc_freq_table_sorted <- lc_freq_table[order(match(lc_freq_table$Landcover, df_lc[, 2])), , drop = FALSE]
+DT::datatable(lc_freq_table_sorted, rownames = FALSE, options = list(order = list())) %>%
+  DT::formatRound(columns = which(sapply(lc_freq_table_sorted, is.numeric)), digits = 1)
 ```
 
 ## Land Use/Cover Change Lookup Table at the Planning Unit Level {.tabset}
@@ -242,6 +268,7 @@ src <- lapply(seq_len(nrow(zone_df)), function(i) {
     "```{r zone_{{i}}_table, echo=FALSE}",
     "lc_proj_table <- all_freq_pu_list[[paste0('PU_', '{{label}}')]]",
     "if (!is.null(lc_proj_table) && nrow(lc_proj_table) > 0) {",
+    "  lc_proj_table <- lc_proj_table[order(match(lc_proj_table[[1]], df_lc[, 2])), , drop = FALSE]",
     "  year_columns <- colnames(lc_proj_table)[-1]",
     "  ",
     "  if (length(year_columns) > 0) {",
@@ -258,6 +285,7 @@ src <- lapply(seq_len(nrow(zone_df)), function(i) {
     "    ),", 
     "    rownames = FALSE,",
     "    options = list(",
+    "      order = list(),",
     "      dom = 't',",
     "      pageLength = nrow(lc_proj_table),",
     "      autoWidth = FALSE,",

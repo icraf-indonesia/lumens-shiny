@@ -145,3 +145,5 @@ err_ego_temp_read_notif,"DINAMICA EGO temporary file read error (EGOTmp_*.ers). 
 notif_prefilled_title,Inputs Pre-filled from SCIENDO Train
 notif_prefilled_body,"Please review the input files in the left panel. You may change any file or folder to match your simulation."
 prefill_badge_prefix,Pre-filled from Train:
+lbl_scenario_label,Scenario Name (Optional)
+ph_scenario_label,Defaults to output folder name
