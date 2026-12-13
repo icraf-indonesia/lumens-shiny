@@ -119,6 +119,7 @@ ui <- fluidPage(
       numericInput("repetition",
                    label = label_with_help(i18n$t("lbl_repetition"), "repetition"),
                    value = 2, min = 1, step = 1),
+      uiOutput("sim_years_preview"),
       
       tags$head(
         tags$style(HTML("
@@ -251,10 +252,65 @@ ui <- fluidPage(
         transform: translateY(-50%);
         z-index: 10;
       }
-      /.form-group > label.control-label {
-      /  display: block;
-      /  width: 100%;
-      /}
+      .cmp-dir-group {
+        display: flex;
+        align-items: stretch;
+        width: 100%;
+        max-width: 100%;
+      }
+      .cmp-dir-group .shiny-label-null {
+        display: none !important;
+      }
+      .cmp-dir-group > .shiny-bound-input {
+        flex: 0 0 auto;
+        display: inline-flex;
+        align-items: center;
+        height: 38px !important;
+        min-height: 38px !important;
+        box-sizing: border-box !important;
+        padding: 0.375rem 0.75rem;
+        font-size: 0.875rem;
+        line-height: 1.5;
+        margin: 0 !important;
+        border-top-right-radius: 0 !important;
+        border-bottom-right-radius: 0 !important;
+        border-right: 0 !important;
+        white-space: nowrap;
+      }
+      .cmp-dir-group > .form-group,
+      .cmp-dir-group > .shiny-input-container {
+        display: flex !important;
+        align-items: stretch !important;
+        flex: 1 1 auto !important;
+        width: 1% !important;
+        min-width: 0 !important;
+        margin: 0 !important;
+        padding: 0 !important;
+      }
+      .cmp-dir-group .form-control {
+        height: 38px !important;
+        min-height: 38px !important;
+        box-sizing: border-box !important;
+        margin: 0 !important;
+        border-top-left-radius: 0 !important;
+        border-bottom-left-radius: 0 !important;
+        width: 100% !important;
+      }
+      .cmp-slot-row .form-group,
+      .cmp-slot-row .shiny-input-container {
+        width: 100% !important;
+        max-width: 100% !important;
+        margin-bottom: 0 !important;
+      }
+      .cmp-slot-row label.control-label,
+      .cmp-slot-row label.form-label {
+        display: block;
+        margin-bottom: 4px !important;
+        font-weight: 500;
+      }
+      .cmp-btn-nowrap {
+        white-space: nowrap;
+      }
     "))
       ),
       
@@ -466,6 +522,67 @@ ui <- fluidPage(
         tabPanel(i18n$t("tab_user_guide"), 
                  uiOutput("user_guide_content")
         ),
+        tabPanel(
+          title = i18n$t("tab_compare"),
+          value = "compare_scenarios",
+          div(
+            style = "padding: 12px 14px; border: 1px solid #ddd; border-radius: 5px; background-color: #fff;",
+            div(
+              class = "d-flex justify-content-between align-items-start gap-2 mb-2",
+              div(
+                h5(i18n$t("cmp_title"), style = "margin: 0 0 2px 0; font-weight: 600;"),
+                tags$small(class = "text-muted", i18n$t("cmp_subtitle"))
+              ),
+              div(
+                class = "d-flex gap-1 flex-shrink-0",
+                actionButton("cmp_add_slot", i18n$t("cmp_add_btn"), class = "btn-sm btn-outline-primary cmp-btn-nowrap"),
+                actionButton("cmp_remove_slot", i18n$t("cmp_remove_btn"), class = "btn-sm btn-outline-secondary cmp-btn-nowrap")
+              )
+            ),
+            lapply(1:4, function(i) {
+              slot_ui <- div(
+                id = paste0("cmp_slot_row_", i),
+                class = "p-2 mb-2 border rounded bg-light cmp-slot-row",
+                div(
+                  class = "row g-2 align-items-end",
+                  div(
+                    class = "col-md-4",
+                    textInput(paste0("cmp_label_", i), tagList(i18n$t("cmp_scen_lbl_prefix"), paste0(" ", i)), value = "", placeholder = tr("ph_scenario_label", "id"), width = "100%")
+                  ),
+                  div(
+                    class = "col-md-8",
+                    tags$label(class = "form-label", `for` = paste0("cmp_dir_", i), tagList(i18n$t("cmp_scen_dir_prefix"), paste0(" ", i))),
+                    div(
+                      class = "cmp-dir-group",
+                      shinyDirButton(paste0("cmp_browse_", i), "Browse...", "Select simulation output folder", class = "btn btn-outline-secondary btn-sm"),
+                      textInput(paste0("cmp_dir_", i), label = NULL, value = "", placeholder = tr("ph_cmp_folder", "id"))
+                    )
+                  )
+                )
+              )
+              if (i > 2) shinyjs::hidden(slot_ui) else slot_ui
+            }),
+            div(
+              class = "p-2 mt-2 border rounded bg-light",
+              uiOutput("cmp_conditional_inputs_ui"),
+              div(
+                class = "mb-2",
+                tags$label(class = "form-label", `for` = "cmp_out_dir", i18n$t("cmp_out_dir")),
+                div(
+                  class = "cmp-dir-group",
+                  shinyDirButton("cmp_out_browse", "Browse...", "Select output directory", class = "btn btn-outline-secondary btn-sm"),
+                  textInput("cmp_out_dir", label = NULL, value = "", placeholder = tr("ph_cmp_folder", "id"))
+                )
+              ),
+              div(
+                class = "d-flex gap-2 mt-2",
+                actionButton("btn_generate_compare", i18n$t("cmp_gen_btn"), style = "background-color: #008CBA; color: white; font-weight: 600;"),
+                hidden(actionButton("btn_open_compare_report", i18n$t("cmp_open_btn"), style = "background-color: #4CAF50; color: white; font-weight: 600;"))
+              )
+            ),
+            div(class = "mt-2", uiOutput("cmp_preflight_banner"))
+          )
+        ),
         tabPanel(i18n$t("tab_log"),
                  textOutput("selected_directory"),
                  textOutput("dinamica_path"),
@@ -490,18 +607,22 @@ server <- function(input, output, session) {
     ph_lc    <- tr("ph_lc_file", lang)
     ph_rc    <- tr("ph_rc_file", lang)
     ph_ov    <- tr("ph_upload_override", lang)
+    ph_lbl   <- tr("ph_scenario_label", lang)
+    ph_dir   <- tr("ph_cmp_folder", lang)
     js <- sprintf("
       $('#map1_file').closest('.form-group').find('input[type=text]').attr('placeholder', '%s');
       $('#mapz_file').closest('.form-group').find('input[type=text]').attr('placeholder', '%s');
       $('#lc_file').closest('.form-group').find('input[type=text]').attr('placeholder', '%s');
       $('#rc_file').closest('.form-group').find('input[type=text]').attr('placeholder', '%s');
       $('#alloc_override_file').closest('.form-group').find('input[type=text]').attr('placeholder', '%s');
-    ", ph_map1, ph_mapz, ph_lc, ph_rc, ph_ov)
+      $('#scenario_label, #cmp_label_1, #cmp_label_2, #cmp_label_3, #cmp_label_4').attr('placeholder', '%s');
+      $('#cmp_dir_1, #cmp_dir_2, #cmp_dir_3, #cmp_dir_4, #cmp_out_dir').attr('placeholder', '%s');
+    ", ph_map1, ph_mapz, ph_lc, ph_rc, ph_ov, ph_lbl, ph_dir)
     shinyjs::runjs(js)
   }
   
   update_memory_choices <- function(lang) {
-    curr <- input$memory_allocation
+    curr <- isolate(input$memory_allocation)
     choices <- if (lang == "en") {
       c("Balanced" = 1, "Prefer Memory" = 0, "Prefer Disk" = 2, "Memory Only" = 3, "Aggressive" = 4)
     } else {
@@ -591,11 +712,346 @@ server <- function(input, output, session) {
     Home = fs::path_home(), "R Installation" = R.home(), 
     getVolumes()()
   )
+
+  # --- Compare Scenarios Tab Server Logic ---
+  cmp_rv <- reactiveValues(
+    n_slots = 2L,
+    report_path = NULL,
+    preflight_status = NULL,
+    preflight_msg = NULL,
+    map1_file = NULL,
+    mapz_file = NULL,
+    mapz_shp_path = NULL,
+    lc_df = NULL,
+    zone_df = NULL,
+    last_auto_wd = NULL
+  )
+
+  # Auto-fill Scenario 1 when left-side output directory (rv$wd) is selected
+  observeEvent(rv$wd, {
+    req(rv$wd)
+    wd_str <- as.character(rv$wd)
+    if (!nzchar(wd_str)) return()
+    cur_dir1 <- trimws(as.character(isolate(input$cmp_dir_1) %||% ""))
+    if (!nzchar(cur_dir1) || identical(cur_dir1, cmp_rv$last_auto_wd)) {
+      updateTextInput(session, "cmp_dir_1", value = wd_str)
+      cmp_rv$last_auto_wd <- wd_str
+      cur_lbl1 <- trimws(as.character(isolate(input$cmp_label_1) %||% ""))
+      if (!nzchar(cur_lbl1)) {
+        left_lbl <- trimws(as.character(isolate(input$scenario_label) %||% ""))
+        updateTextInput(session, "cmp_label_1", value = if (nzchar(left_lbl)) left_lbl else basename(wd_str))
+      }
+    }
+  })
+
+  output$cmp_conditional_inputs_ui <- renderUI({
+    need_t1 <- is.null(rv$map1_file)
+    need_pu <- is.null(rv$mapz_file)
+    need_lc <- is.null(rv$lc_df)
+    if (!need_t1 && !need_pu && !need_lc) return(NULL)
+    lang <- current_lang()
+    lc_card_title <- if (identical(lang, "en")) "Land Use / Cover" else "Tutupan Lahan"
+    pu_card_title <- if (identical(lang, "en")) "Planning Unit" else "Unit Perencanaan"
+    card_style <- "background: #fff; border: 1px solid #dee2e6; border-radius: 6px; padding: 10px 12px; height: 100%; display: flex; flex-direction: column; gap: 10px;"
+    hdr_style  <- "display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 28px; padding-bottom: 6px; border-bottom: 1px solid #eef0f2; font-weight: 600; font-size: 13px; color: #1e293b;"
+
+    tagList(
+      div(
+        class = "mb-2 pb-2 border-bottom cmp-slot-row",
+        tags$div(class = "text-muted small mb-2", tr("cmp_baseline_sub", lang)),
+        div(
+          class = "row g-3 align-items-stretch",
+          if (need_t1 || need_lc) {
+            div(
+              class = if (need_pu) "col-md-6" else "col-md-12",
+              div(
+                style = card_style,
+                div(style = hdr_style, tags$span(lc_card_title)),
+                if (need_t1) {
+                  fileInput("cmp_map1_file", tr("lbl_map1_file", lang), accept = c("image/tiff"), placeholder = tr("ph_map1_file", lang), width = "100%")
+                },
+                if (need_lc) {
+                  fileInput("cmp_lc_file", tr("lbl_lc_file", lang), accept = c(".csv", ".xlsx", ".xls"), placeholder = tr("ph_lc_file", lang), width = "100%")
+                }
+              )
+            )
+          },
+          if (need_pu) {
+            div(
+              class = if (need_t1 || need_lc) "col-md-6" else "col-md-12",
+              div(
+                style = card_style,
+                div(
+                  style = hdr_style,
+                  tags$span(pu_card_title),
+                  tags$div(
+                    style = "font-weight: 400; font-size: 12.5px;",
+                    radioButtons(
+                      "cmp_zone_type", NULL,
+                      choiceNames = list(tr("choice_raster", lang), tr("choice_shapefiles", lang)),
+                      choiceValues = list("raster", "shapefile"),
+                      selected = "raster",
+                      inline = TRUE
+                    )
+                  )
+                ),
+                conditionalPanel(
+                  condition = "input.cmp_zone_type == 'raster'",
+                  style = "display: flex; flex-direction: column; gap: 10px;",
+                  fileInput("cmp_mapz_rast_file", tr("lbl_mapz_file_rast", lang), accept = c("image/tiff"), placeholder = tr("ph_mapz_file_rast", lang), width = "100%"),
+                  fileInput("cmp_zone_lookup_file", tr("lbl_cmp_pu_lookup", lang), accept = c(".csv", ".xlsx", ".xls"), placeholder = tr("ph_cmp_pu_lookup", lang), width = "100%")
+                ),
+                conditionalPanel(
+                  condition = "input.cmp_zone_type == 'shapefile'",
+                  fileInput("cmp_mapz_shp_file", tr("lbl_mapz_file_shp", lang), accept = c(".shp", ".dbf", ".sbn", ".sbx", ".shx", ".prj"), multiple = TRUE, placeholder = tr("ph_mapz_file_shp", lang), width = "100%")
+                )
+              )
+            )
+          }
+        )
+      )
+    )
+  })
+
+  observeEvent(input$cmp_map1_file, {
+    req(input$cmp_map1_file)
+    cmp_rv$map1_file <- rename_uploaded_file(input$cmp_map1_file)
+  })
+
+  observeEvent(input$cmp_lc_file, {
+    req(input$cmp_lc_file)
+    lc_path_cmp <- rename_uploaded_file(input$cmp_lc_file)
+    df_c <- tryCatch(read_table_flexible(lc_path_cmp), error = function(e) NULL)
+    if (!is.null(df_c) && ncol(df_c) >= 2L && nrow(df_c) >= 1L) {
+      df <- data.frame("ID_LC" = as.integer(as.character(df_c[[1]])), stringsAsFactors = FALSE)
+      df$LC <- as.character(df_c[[2]])
+      if ("color_palette" %in% names(df_c)) {
+        df$color_palette <- as.character(df_c$color_palette)
+      }
+      cmp_rv$lc_df <- df
+    }
+  })
+
+  observeEvent(input$cmp_mapz_rast_file, {
+    req(input$cmp_mapz_rast_file)
+    cmp_rv$mapz_file <- rename_uploaded_file(input$cmp_mapz_rast_file)
+    cmp_rv$mapz_shp_path <- NULL
+  })
+
+  observeEvent(input$cmp_zone_lookup_file, {
+    req(input$cmp_zone_lookup_file)
+    tbl_path <- rename_uploaded_file(input$cmp_zone_lookup_file)
+    df_z <- tryCatch(read_table_flexible(tbl_path), error = function(e) NULL)
+    if (!is.null(df_z) && ncol(df_z) >= 2L) {
+      cmp_rv$zone_df <- data.frame(
+        ID = as.integer(as.character(df_z[[1]])),
+        PU = as.character(df_z[[2]]),
+        stringsAsFactors = FALSE
+      )
+    }
+  })
+
+  observeEvent(input$cmp_mapz_shp_file, {
+    req(input$cmp_mapz_shp_file)
+    infiles <- input$cmp_mapz_shp_file
+    dir_shp <- dirname(infiles$datapath[1])
+    for (i in seq_len(nrow(infiles))) {
+      file.rename(infiles$datapath[i], file.path(dir_shp, infiles$name[i]))
+    }
+    shp_idx <- grep("\\.shp$", infiles$name, ignore.case = TRUE)
+    if (length(shp_idx) > 0L) {
+      cmp_rv$mapz_shp_path <- file.path(dir_shp, infiles$name[shp_idx[1]])
+      cmp_rv$mapz_file <- NULL
+    }
+  })
+
+  observeEvent(input$cmp_add_slot, {
+    if (cmp_rv$n_slots < 4L) {
+      cmp_rv$n_slots <- cmp_rv$n_slots + 1L
+      shinyjs::show(paste0("cmp_slot_row_", cmp_rv$n_slots))
+    }
+  })
+
+  observeEvent(input$cmp_remove_slot, {
+    if (cmp_rv$n_slots > 2L) {
+      shinyjs::hide(paste0("cmp_slot_row_", cmp_rv$n_slots))
+      cmp_rv$n_slots <- cmp_rv$n_slots - 1L
+    }
+  })
+
+  lapply(1:4, function(i) {
+    browse_id <- paste0("cmp_browse_", i)
+    dir_id    <- paste0("cmp_dir_", i)
+    lbl_id    <- paste0("cmp_label_", i)
+    shinyDirChoose(input, browse_id, roots = volumes, session = session)
+    observeEvent(input[[browse_id]], {
+      sel <- parseDirPath(volumes, input[[browse_id]])
+      if (length(sel) > 0 && nzchar(sel[1])) {
+        updateTextInput(session, dir_id, value = as.character(sel[1]))
+        meta_f <- file.path(as.character(sel[1]), "sciendo_metadata.json")
+        if (file.exists(meta_f) && !nzchar(trimws(input[[lbl_id]] %||% ""))) {
+          m <- tryCatch(jsonlite::fromJSON(meta_f), error = function(e) NULL)
+          if (!is.null(m$scenario_label) && nzchar(m$scenario_label)) {
+            updateTextInput(session, lbl_id, value = m$scenario_label)
+          }
+        }
+      }
+    })
+  })
+
+  shinyDirChoose(input, "cmp_out_browse", roots = volumes, session = session)
+  observeEvent(input$cmp_out_browse, {
+    sel <- parseDirPath(volumes, input$cmp_out_browse)
+    if (length(sel) > 0 && nzchar(sel[1])) {
+      updateTextInput(session, "cmp_out_dir", value = as.character(sel[1]))
+    }
+  })
+
+  output$cmp_preflight_banner <- renderUI({
+    req(cmp_rv$preflight_status, cmp_rv$preflight_msg)
+    cls <- switch(cmp_rv$preflight_status,
+      "ok"      = "alert alert-success",
+      "warning" = "alert alert-warning",
+      "error"   = "alert alert-danger",
+      "alert alert-info"
+    )
+    tags$div(class = cls, cmp_rv$preflight_msg)
+  })
+
+  observeEvent(input$btn_generate_compare, {
+    n <- cmp_rv$n_slots
+    specs <- lapply(seq_len(n), function(i) {
+      list(
+        label = input[[paste0("cmp_label_", i)]],
+        dir   = input[[paste0("cmp_dir_", i)]]
+      )
+    })
+
+    out_dir <- trimws(as.character(input$cmp_out_dir %||% ""))
+    if (!nzchar(out_dir)) {
+      cmp_rv$preflight_status <- "error"
+      cmp_rv$preflight_msg <- tr("cmp_err_out_dir", current_lang())
+      return()
+    }
+
+    eff_t1 <- rv$map1_file %||% cmp_rv$map1_file
+    eff_pu <- rv$mapz_file %||% cmp_rv$mapz_file
+    eff_pu_df <- rv$zone_df %||% cmp_rv$zone_df
+    eff_lc_df <- rv$lc_df %||% cmp_rv$lc_df
+
+    # Rasterize shapefile PU if provided in Compare tab
+    if (is.null(eff_pu) && !is.null(cmp_rv$mapz_shp_path) && file.exists(cmp_rv$mapz_shp_path)) {
+      ref_for_shp <- eff_t1
+      if (is.null(ref_for_shp) || !file.exists(ref_for_shp)) {
+        for (sp in specs) {
+          d_sp <- trimws(as.character(sp$dir %||% ""))
+          if (nzchar(d_sp) && dir.exists(d_sp)) {
+            tifs_sp <- list.files(d_sp, pattern = "^landscape\\d{4}\\.tif$", full.names = TRUE)
+            if (length(tifs_sp) > 0L) { ref_for_shp <- tifs_sp[1]; break }
+          }
+        }
+      }
+      if (!is.null(ref_for_shp) && file.exists(ref_for_shp)) {
+        rast_out <- tryCatch({
+          ref_r <- terra::rast(ref_for_shp)
+          sf_pu <- sf::st_read(cmp_rv$mapz_shp_path, quiet = TRUE)
+          valid_cols <- sapply(sf::st_drop_geometry(sf_pu), function(x) is.numeric(x) || is.factor(x) || is.character(x))
+          id_field <- names(sf::st_drop_geometry(sf_pu))[valid_cols][1]
+          if (is.null(id_field) || is.na(id_field) || !nzchar(id_field)) {
+            sf_pu$IDS <- seq_len(nrow(sf_pu))
+            id_field <- "IDS"
+          }
+          attr_df <- sf::st_drop_geometry(sf_pu)
+          if (ncol(attr_df) >= 2L) {
+            pu_id_vals <- suppressWarnings(as.integer(as.character(attr_df[[1]])))
+            if (any(is.na(pu_id_vals))) pu_id_vals <- seq_len(nrow(attr_df))
+            cmp_rv$zone_df <- unique(data.frame(
+              ID = pu_id_vals,
+              PU = as.character(attr_df[[2]]),
+              stringsAsFactors = FALSE
+            ))
+          }
+          r_pu_tmp <- rasterise_multipolygon(sf_pu, raster_res = terra::res(ref_r), field = id_field)
+          r_pu_aligned <- terra::resample(r_pu_tmp, ref_r, method = "near")
+          pu_tif_tmp <- file.path(tempdir(), "cmp_planning_unit_rasterized.tif")
+          terra::writeRaster(r_pu_aligned, pu_tif_tmp, overwrite = TRUE)
+          pu_tif_tmp
+        }, error = function(e) {
+          message("Compare shapefile rasterization failed: ", e$message)
+          NULL
+        })
+        if (!is.null(rast_out)) {
+          eff_pu <- rast_out
+          eff_pu_df <- cmp_rv$zone_df
+        }
+      }
+    }
+
+    val <- tryCatch(
+      validate_and_load_scenarios(
+        specs,
+        override_lc_t1_path  = eff_t1,
+        override_zone_path   = eff_pu,
+        override_zone_lookup = eff_pu_df,
+        override_lc_lookup   = eff_lc_df,
+        require_t1_pu        = TRUE
+      ),
+      error = function(e) list(status = "error", message = paste("Pre-flight error:", e$message))
+    )
+    cmp_rv$preflight_status <- val$status
+    cmp_rv$preflight_msg <- val$message
+
+    if (identical(val$status, "error")) {
+      shinyjs::hide("btn_open_compare_report")
+      showNotification(val$message, type = "error", duration = 8)
+      return()
+    }
+
+    withProgress(message = tr("cmp_gen_btn", current_lang()), value = 0.4, {
+      tryCatch({
+        rep_path <- generate_sciendo_compare_report(val, output_dir = out_dir, lang = current_lang())
+        cmp_rv$report_path <- rep_path
+        shinyjs::show("btn_open_compare_report")
+        showNotification(tr("cmp_msg_success", current_lang()), type = "message")
+      }, error = function(e) {
+        cmp_rv$preflight_status <- "error"
+        cmp_rv$preflight_msg <- paste("Report generation failed:", e$message)
+        showNotification(cmp_rv$preflight_msg, type = "error", duration = 8)
+      })
+    })
+  })
+
+  observeEvent(input$btn_open_compare_report, {
+    req(cmp_rv$report_path)
+    if (file.exists(cmp_rv$report_path)) {
+      browseURL(cmp_rv$report_path)
+    }
+  })
   
   is_numeric_str <- function(s) {
     return(!is.na(as.integer(as.character(s))))
   }
   
+  output$sim_years_preview <- renderUI({
+    lang <- current_lang()
+    init_yr <- suppressWarnings(as.integer(input$init_year))
+    n_rep   <- suppressWarnings(as.integer(input$repetition))
+    pv      <- suppressWarnings(as.integer(rv$period_value))
+
+    if (length(init_yr) == 1L && !is.na(init_yr) &&
+        length(n_rep) == 1L && !is.na(n_rep) && n_rep >= 1L &&
+        length(pv) == 1L && !is.na(pv) && pv >= 1L) {
+      yrs <- init_yr + seq_len(n_rep) * pv
+      tags$div(
+        class = "text-muted small",
+        style = "margin-top: -10px; margin-bottom: 12px; line-height: 1.35;",
+        paste(tr("lbl_sim_years_prefix", lang), paste(yrs, collapse = ", "))
+      )
+    } else {
+      NULL
+    }
+  })
+
   # Read file inputs
   observeEvent(input$map1_file, {
     map1 <- input$map1_file
@@ -726,6 +1182,26 @@ server <- function(input, output, session) {
     }
   })
   
+  output$sim_years_preview <- renderUI({
+    lang <- current_lang()
+    init_yr <- suppressWarnings(as.integer(input$init_year))
+    n_rep   <- suppressWarnings(as.integer(input$repetition))
+    pv      <- suppressWarnings(as.integer(rv$period_value))
+
+    if (length(init_yr) == 1L && !is.na(init_yr) &&
+        length(n_rep) == 1L && !is.na(n_rep) && n_rep >= 1L &&
+        length(pv) == 1L && !is.na(pv) && pv >= 1L) {
+      yrs <- init_yr + seq_len(n_rep) * pv
+      tags$div(
+        class = "text-muted small",
+        style = "margin-top: -10px; margin-bottom: 12px; line-height: 1.35;",
+        paste(tr("lbl_sim_years_prefix", lang), paste(yrs, collapse = ", "))
+      )
+    } else {
+      NULL
+    }
+  })
+
   # Read file inputs
   observeEvent(input$rc_file, {
     rc <- input$rc_file
@@ -863,7 +1339,10 @@ server <- function(input, output, session) {
   
   observe({
     if (!is.null(input$tm_path)) {
-      rv$tm_path <- parseDirPath(volumes, input$tm_path)
+      parsed <- parseDirPath(volumes, input$tm_path)
+      if (length(parsed) > 0 && nzchar(parsed[1])) {
+        rv$tm_path <- parsed
+      }
     }
   })
   
@@ -885,7 +1364,10 @@ server <- function(input, output, session) {
   
   observe({
     if (!is.null(input$dcf_path)) {
-      rv$dcf_path <- parseDirPath(volumes, input$dcf_path)
+      parsed <- parseDirPath(volumes, input$dcf_path)
+      if (length(parsed) > 0 && nzchar(parsed[1])) {
+        rv$dcf_path <- parsed
+      }
     }
   })
   
@@ -908,7 +1390,7 @@ server <- function(input, output, session) {
   observe({
     if (!is.null(input$dinamica_path) && !identical(parseDirPath(volumes, input$dinamica_path), character(0))) {
       rv$dinamica_path <- parseDirPath(volumes, input$dinamica_path)
-    } else {
+    } else if (is.null(rv$dinamica_path)) {
       program_files <- c("C:/Program Files/", "C:/Program Files (x86)/")
       dinamica_dirs <- list.files(program_files, pattern = "^Dinamica EGO", full.names = TRUE, recursive = FALSE)
       

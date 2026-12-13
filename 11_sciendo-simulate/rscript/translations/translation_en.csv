@@ -145,5 +145,23 @@ err_ego_temp_read_notif,"DINAMICA EGO temporary file read error (EGOTmp_*.ers). 
 notif_prefilled_title,Inputs Pre-filled from SCIENDO Train
 notif_prefilled_body,"Please review the input files in the left panel. You may change any file or folder to match your simulation."
 prefill_badge_prefix,Pre-filled from Train:
+lbl_sim_years_prefix,Simulated years:
+lbl_sim_years_hint,Upload Raster Cube (.xml) to preview simulated years.
+tab_compare,Compare Scenarios
 lbl_scenario_label,Scenario Name (Optional)
 ph_scenario_label,Defaults to output folder name
+cmp_title,Compare Simulated Scenarios
+cmp_subtitle,You can compare up to 4 scenarios in one report.
+cmp_add_btn,+ Add Scenario
+cmp_remove_btn,- Remove
+cmp_out_dir,Select Scenario Comparison Output Folder
+cmp_gen_btn,Generate Comparison Report
+cmp_open_btn,Open Comparison Report
+cmp_err_out_dir,Please select a Scenario Comparison Output Folder.
+cmp_msg_success,Comparison report generated successfully!
+cmp_baseline_sub,Upload Initial Land Cover and Planning Unit maps if not already provided on the left panel.
+cmp_scen_lbl_prefix,Scenario Name
+cmp_scen_dir_prefix,Output Folder Scenario
+ph_cmp_folder,Paste folder path or click Browse...
+lbl_cmp_pu_lookup,Planning Unit Lookup Table
+ph_cmp_pu_lookup,Upload table (.csv/.xlsx)

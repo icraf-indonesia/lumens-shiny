@@ -145,5 +145,23 @@ err_ego_temp_read_notif,"Gagal membaca berkas sementara DINAMICA EGO (EGOTmp_*.e
 notif_prefilled_title,Input Terisi Otomatis dari SCIENDO Train
 notif_prefilled_body,"Periksa kembali berkas input di panel kiri. Anda dapat mengubah berkas atau folder input sesuai kebutuhan simulasi."
 prefill_badge_prefix,Terisi dari Train:
+lbl_sim_years_prefix,Tahun simulasi:
+lbl_sim_years_hint,Unggah Raster Cube (.xml) untuk melihat tahun simulasi.
+tab_compare,Bandingkan Skenario
 lbl_scenario_label,Nama Skenario (Opsional)
 ph_scenario_label,Default mengikuti nama folder output
+cmp_title,Bandingkan Skenario Simulasi
+cmp_subtitle,Anda dapat membandingkan hingga 4 skenario dalam satu laporan.
+cmp_add_btn,+ Tambah Skenario
+cmp_remove_btn,- Hapus
+cmp_out_dir,Pilih Folder Output Perbandingan Skenario
+cmp_gen_btn,Buat Laporan Perbandingan
+cmp_open_btn,Buka Laporan Perbandingan
+cmp_err_out_dir,Silakan pilih Folder Output Perbandingan Skenario.
+cmp_msg_success,Laporan perbandingan berhasil dibuat!
+cmp_baseline_sub,Unggah peta Tutupan Lahan Awal dan Unit Perencanaan jika belum diisi di panel sebelah kiri.
+cmp_scen_lbl_prefix,Nama Skenario
+cmp_scen_dir_prefix,Folder Output Skenario
+ph_cmp_folder,Tempel path folder atau klik Browse...
+lbl_cmp_pu_lookup,Tabel Referensi Unit Perencanaan
+ph_cmp_pu_lookup,Unggah tabel (.csv/.xlsx)
