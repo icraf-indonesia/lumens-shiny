@@ -285,9 +285,11 @@ ui <- fluidPage(
                            style = "flex: 1; font-size: 15px; padding: 10px 8px; background-color: #008CBA; color: white;")
             )
           ),
-          actionButton("continue_simulate", i18n$t("btn_continue_simulate"),
-                       icon = icon("arrow-right"),
-                       style = "font-size: 18px; padding: 10px 15px; background-color: #008CBA; color: white;"),
+          hidden(
+            actionButton("continue_simulate", i18n$t("btn_continue_simulate"),
+                         icon = icon("arrow-right"),
+                         style = "font-size: 18px; padding: 10px 15px; background-color: #008CBA; color: white;")
+          ),
           actionButton("returnButton", i18n$t("btn_return_main"),
                        style = "font-size: 18px; padding: 10px 15px; background-color: #FA8072; color: white;")
       )
