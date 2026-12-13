@@ -1090,15 +1090,178 @@ server <- function(input, output, session) {
     )
   })
   
+  # Auto-fill from SCIENDO Train handoff (if launched via Continue to Simulate)
+  tryCatch(isolate(local({
+    handoff_path <- Sys.getenv("LUMENS_SCIENDO_HANDOFF", unset = "")
+    if (!nzchar(handoff_path) || !file.exists(handoff_path)) {
+      fallback_path <- file.path(dirname(tempdir()), "lumens_sciendo_handoff.json")
+      if (file.exists(fallback_path)) {
+        age_mins <- as.numeric(difftime(Sys.time(), file.info(fallback_path)$mtime, units = "mins"))
+        if (!is.na(age_mins) && age_mins <= 5) {
+          handoff_path <- fallback_path
+        }
+      }
+    }
+    if (!nzchar(handoff_path) || !file.exists(handoff_path)) return()
+    Sys.unsetenv("LUMENS_SCIENDO_HANDOFF")
+
+    handoff <- tryCatch(jsonlite::fromJSON(handoff_path), error = function(e) NULL)
+    tryCatch(unlink(handoff_path, force = TRUE), error = function(e) NULL)
+    if (is.null(handoff)) return()
+
+    lang <- if (!is.null(handoff$lang) && handoff$lang %in% c("en", "id")) handoff$lang else isolate(current_lang())
+    current_lang(lang)
+    shiny.i18n::update_lang(lang)
+    update_memory_choices(lang)
+    update_temp_folder_choices(lang)
+
+    if (!is.null(handoff$map1_file) && file.exists(handoff$map1_file)) {
+      rv$map1_file <- handoff$map1_file
+      tryCatch({
+        r_tmp <- terra::rast(rv$map1_file)
+        res_xy <- terra::res(r_tmp)
+        area_ha <- (res_xy[1] * res_xy[2]) / 10000
+        if (!is.na(area_ha) && area_ha > 0) {
+          rv$cell_area_ha <- area_ha
+          rv$pixel_resolution_m <- round(mean(res_xy), 1)
+        }
+      }, error = function(e) NULL)
+    }
+
+    if (!is.null(handoff$init_year) && !is.na(handoff$init_year)) {
+      updateNumericInput(session, "init_year", value = as.numeric(handoff$init_year))
+    }
+
+    zt <- if (!is.null(handoff$zone_type) && handoff$zone_type %in% c("raster", "shapefile")) handoff$zone_type else "raster"
+    updateRadioButtons(session, "zone_type", selected = zt)
+
+    zone_display_name <- NULL
+    if (!is.null(handoff$mapz_file) && file.exists(handoff$mapz_file)) {
+      zone_display_name <- basename(handoff$mapz_file)
+      if (identical(zt, "raster")) {
+        rv$mapz_file <- handoff$mapz_file
+      } else if (!is.null(rv$map1_file) && file.exists(rv$map1_file)) {
+        tryCatch({
+          zone_sf <- sf::st_read(handoff$mapz_file, quiet = TRUE)
+          numeric_cols <- sapply(zone_sf, function(x) is.numeric(x) || is.factor(x) || is.character(x))
+          if (sum(numeric_cols) > 0) {
+            id_field <- names(zone_sf)[numeric_cols][1]
+            map1_raster <- raster::raster(rv$map1_file)
+            zone <- zone_sf %>%
+              rasterise_multipolygon(
+                raster_res = raster::res(map1_raster),
+                field = id_field
+              )
+            zone_tif_path <- file.path(dirname(handoff$mapz_file), "planning_unit_rasterized.tif")
+            raster::writeRaster(zone %>% raster::raster(), zone_tif_path, datatype = "INT1U", overwrite = TRUE)
+            rv$mapz_file <- zone_tif_path
+            rv$mapz_rast <- zone %>% raster::raster()
+          }
+        }, error = function(e) {
+          showNotification(paste("Error pre-filling zone shapefile:", e$message), type = "warning", duration = 8)
+        })
+      }
+    }
+
+    if (!is.null(handoff$lc_path) && file.exists(handoff$lc_path)) {
+      rv$lc_path <- handoff$lc_path
+      df_c <- tryCatch(read_table_flexible(rv$lc_path), error = function(e) NULL)
+      if (!is.null(df_c) && nrow(df_c) >= 2 && ncol(df_c) >= 2 && is_numeric_str(df_c[1, 1])) {
+        df <- data.frame("ID_LC" = as.integer(as.character(df_c[, 1])))
+        df$LC <- df_c[, 2]
+        if ("color_palette" %in% names(df_c)) {
+          df$color_palette <- as.character(df_c$color_palette)
+        }
+        rv$lc_df <- df
+      }
+    }
+
+    if (!is.null(handoff$rc_tif) && file.exists(handoff$rc_tif) &&
+        !is.null(handoff$rc_xml) && file.exists(handoff$rc_xml)) {
+      rv$rc <- handoff$rc_tif
+      rv$rc_xml <- handoff$rc_xml
+      tryCatch({
+        xml_data <- xml2::read_xml(rv$rc_xml)
+        rv$zone_df <- xml_data %>%
+          xml2::xml_find_all(".//PUClasses/Class") %>%
+          purrr::map_df(~ tibble(
+            ID = xml2::xml_attr(., "ID"),
+            PU = xml2::xml_attr(., "PU")
+          ))
+        rv$period_value <- xml_data %>%
+          xml2::xml_find_first(".//Period/Value") %>%
+          xml2::xml_text() %>%
+          as.numeric()
+      }, error = function(e) NULL)
+    }
+
+    if (!is.null(handoff$tm_path) && dir.exists(handoff$tm_path)) {
+      rv$tm_path <- handoff$tm_path
+    }
+    if (!is.null(handoff$dcf_path) && dir.exists(handoff$dcf_path)) {
+      rv$dcf_path <- handoff$dcf_path
+    }
+    if (!is.null(handoff$dinamica_path) && nzchar(handoff$dinamica_path) && dir.exists(handoff$dinamica_path)) {
+      rv$dinamica_path <- handoff$dinamica_path
+    }
+    if (!is.null(handoff$memory_allocation)) {
+      updateSelectizeInput(session, "memory_allocation", selected = as.character(handoff$memory_allocation))
+    }
+    if (!is.null(handoff$dinamica_temp_option)) {
+      updateSelectizeInput(session, "dinamica_temp_option", selected = as.character(handoff$dinamica_temp_option))
+    }
+
+    prefill_map1_name <- if (!is.null(rv$map1_file)) basename(rv$map1_file) else NULL
+    prefill_lc_name   <- if (!is.null(rv$lc_path)) basename(rv$lc_path) else NULL
+    prefill_rc_name   <- if (!is.null(rv$rc) && !is.null(rv$rc_xml)) {
+      paste(basename(rv$rc), basename(rv$rc_xml), sep = ", ")
+    } else NULL
+
+    session$onFlushed(function() {
+      set_file_text <- function(input_id, fname) {
+        if (is.null(fname) || !nzchar(fname)) return()
+        txt <- jsonlite::toJSON(fname, auto_unbox = TRUE)
+        shinyjs::runjs(sprintf(
+          "(function(){
+            var $fg = $('[id=\"%s\"]').closest('.form-group');
+            $fg.find('input[type=text]').val(%s);
+            var $prog = $fg.find('.shiny-file-input-progress');
+            $prog.css('visibility', 'visible').show();
+            $prog.find('.progress-bar').css('width', '100%%').text('Upload complete');
+          })();",
+          input_id, txt
+        ))
+      }
+
+      if (!is.null(prefill_map1_name)) set_file_text("map1_file", prefill_map1_name)
+      if (!is.null(zone_display_name)) set_file_text("mapz_file", zone_display_name)
+      if (!is.null(prefill_lc_name))   set_file_text("lc_file", prefill_lc_name)
+      if (!is.null(prefill_rc_name))   set_file_text("rc_file", prefill_rc_name)
+
+      showNotification(
+        ui = tags$div(
+          tags$strong(tr("notif_prefilled_title", lang)),
+          tags$br(),
+          tags$span(tr("notif_prefilled_body", lang))
+        ),
+        type = "warning",
+        duration = 15,
+        id = "prefill_notice"
+      )
+    }, once = TRUE)
+  })), error = function(e) {
+    showNotification(paste("Auto-fill error:", e$message), type = "error", duration = 10)
+  })
+
   # Input validation
   iv <- InputValidator$new()
   
-  iv$add_rule("map1_file", function(value) if (is.null(value)) tr("val_map1_req", current_lang()) else NULL)
-  iv$add_rule("mapz_file", function(value) if (is.null(value)) tr("val_mapz_req", current_lang()) else NULL)
-  iv$add_rule("rc_file", function(value) if (is.null(value)) tr("val_rc_req", current_lang()) else NULL)
-  iv$add_rule("lc_file", function(value) if (is.null(value)) tr("val_lc_req", current_lang()) else NULL)
-  iv$add_rule("tm_path", function(value) if (is.null(value)) tr("val_tm_req", current_lang()) else NULL)
-  iv$add_rule("dcf_path", function(value) if (is.null(value)) tr("val_dcf_req", current_lang()) else NULL)
+  iv$add_rule("map1_file", function(value) if (is.null(value) && is.null(rv$map1_file)) tr("val_map1_req", current_lang()) else NULL)
+  iv$add_rule("mapz_file", function(value) if (is.null(value) && is.null(rv$mapz_file)) tr("val_mapz_req", current_lang()) else NULL)
+  iv$add_rule("rc_file", function(value) if (is.null(value) && is.null(rv$rc)) tr("val_rc_req", current_lang()) else NULL)
+  iv$add_rule("lc_file", function(value) if (is.null(value) && is.null(rv$lc_path)) tr("val_lc_req", current_lang()) else NULL)
+  iv$add_rule("tm_path", function(value) if (is.null(value) && is.null(rv$tm_path)) tr("val_tm_req", current_lang()) else NULL)
+  iv$add_rule("dcf_path", function(value) if (is.null(value) && is.null(rv$dcf_path)) tr("val_dcf_req", current_lang()) else NULL)
   iv$add_rule("wd", function(value) if (is.null(value)) tr("val_wd_req", current_lang()) else NULL)
   iv$add_rule("memory_allocation", function(value) if (is.null(value)) tr("val_memory_req", current_lang()) else NULL)
   iv$add_rule("repetition", function(value) {
