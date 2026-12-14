@@ -117,19 +117,19 @@ ui <- fluidPage(
           (input.zone_type == 'shapefile' && input.zone_shapefile.length > 0)
         ",
         
-        h4("2. Generate Template Parameter Emisi & Konversi (Opsional)"),
+        h4("2. Buat Template Parameter Emisi & Konversi (Opsional)"),
         
         tags$p(
           "Workbook akan dibuat dengan:",
           tags$br(),
           "\u2713 Satu sheet untuk setiap Unit Perencanaan",
           tags$br(),
-          "\u2713 Seluruh parameter emisi dan konversi telah terisi nilai default, silahkan mengubah nilainya jika diperlukan"
+          "\u2713 Seluruh parameter emisi dan konversi telah terisi nilai default, silakan ubah nilainya jika diperlukan"
         ),
         
         actionButton(
           "generate_template",
-          "Generate Template",
+          "Buat Template",
           style="
             background-color:#FFA500;
             color:white;
@@ -145,7 +145,7 @@ ui <- fluidPage(
         hidden(
           downloadButton(
             "download_template",
-            "Download Template",
+            "Unduh Template",
             style="
               font-size:18px;
               padding:10px 15px;
@@ -191,7 +191,7 @@ ui <- fluidPage(
         
         fileInput(
           "parameter_table",
-          "Template Parameter Emisi & Konversi",
+          "Tabel Parameter Emisi & Konversi",
           accept = c(".xlsx")
         ),
         
@@ -207,7 +207,7 @@ ui <- fluidPage(
       ## STEP 4
       ###########################################################
       
-      h4("4. Output"),
+      h4("4. Keluaran"),
       
       div(
         style = "display: flex; flex-direction: column; gap: 10px;",
@@ -262,7 +262,7 @@ ui <- fluidPage(
         
         tabPanel(
           
-          "User Guide",
+          "Panduan Pengguna",
           
           uiOutput(
             "user_guide"
@@ -657,7 +657,7 @@ server <- function(input, output, session) {
       }
     }
     
-    HTML("<p>User guide file not found.</p>")
+    HTML("<p>File panduan pengguna tidak ditemukan.</p>")
   })
   
   # Update reactive values when inputs change
