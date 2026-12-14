@@ -499,6 +499,10 @@ server <- function(input, output, session) {
           labour <- labour[seq_len(n_sector_excel)]
           
           # --- Prepare land proportion ---
+          check_land_order(proposi_lahan[, 1], sector$Nama_Sektor,
+                           "sektor di 4. Proposi Lahan dan 1. Sektor Ekonomi")
+          check_land_order(colnames(proposi_lahan)[-1], luas_area[[2]],
+                           "tutupan lahan di 4. Proposi Lahan dan tabel luas")
           land_proportion <- proposi_lahan[, -1, drop = FALSE]
           storage.mode(land_proportion) <- "numeric"
           if (anyNA(land_proportion)) {
@@ -554,6 +558,9 @@ server <- function(input, output, session) {
           if (new_lc_area) {
             landuse_table <- luas_area
             colnames(landuse_table)[1:3] <- c("ID", "LC", "area")
+            previous <- input_preprocessing$landuse_table
+            check_land_order(landuse_table$LC, previous$LC, "nama tutupan lahan dan RDS")
+            check_land_order(landuse_table$ID, previous$ID, "kode tutupan lahan dan RDS")
             input_preprocessing$landuse_table <- landuse_table
           }
           
@@ -576,6 +583,7 @@ server <- function(input, output, session) {
           code_registry              <- input_preprocessing$io$code_registry
         }
 
+        check_land_order(landuse_table$ID, label = "kode tutupan lahan")
         if (!load_rds || new_lc_area) {
           profile$landuse <- uploaded_landuse_metadata()
         }
@@ -817,7 +825,7 @@ server <- function(input, output, session) {
             multiplier  = multiplier_table,
             balance     = balance_result,
             linkages    = linkages_table,
-            gdp         = gdp_baseline,
+            gdp         = land_report(gdp_baseline, sector, active),
             unit        = profile$currency,
             currency_multiplier = profile$currency_multiplier,
             scale_assumed = profile$scale_assumed,

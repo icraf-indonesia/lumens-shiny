@@ -139,6 +139,37 @@ read_input_file <- function(path, sheet = NULL, skip = 0, header = FALSE, as_mat
   return(data)
 }
 
+check_land_order <- function(actual, expected = actual, label) {
+  clean <- function(x) tolower(trimws(as.character(x)))
+  x <- clean(actual)
+  y <- clean(expected)
+  if (!length(x) || anyNA(c(x, y)) || any(!nzchar(c(x, y))) ||
+      anyDuplicated(x) || anyDuplicated(y)) {
+    stop(sprintf("Periksa %s. Setiap nama atau kode harus terisi dan unik.", label))
+  }
+  if (length(x) != length(y)) stop(sprintf("Jumlah entri %s berbeda. Periksa kedua tabel.", label))
+  i <- which(x != y)[1]
+  if (!is.na(i)) stop(sprintf(
+    "Periksa urutan %s pada posisi %d. Ditemukan '%s', seharusnya '%s'. Samakan urutan beserta datanya.",
+    label, i, actual[i], expected[i]))
+}
+
+# Mask only presentation copies. Projection still consumes the original numeric fields.
+land_report <- function(gdp, sector, active) {
+  land <- sector$Constrained == 1
+  area <- gdp$Land_Requirement
+  ok <- active & land & gdp$OUTPUT > 0 & area > 0
+  gdp$LPC[!ok] <- gdp$LRC[!ok] <- NA_real_
+  gdp$Status_Lahan <- dplyr::case_when(
+    !active & area > 0 ~ "Tidak tersedia. Periksa alokasi ke sektor tidak aktif",
+    !active ~ "Tidak tersedia. Sektor tidak aktif",
+    !land ~ "Tidak diterapkan. Sektor nonbasis lahan",
+    !ok ~ "Periksa luas alokasi dan output",
+    TRUE ~ "Dihitung"
+  )
+  gdp
+}
+
 read_landuse_metadata <- function(path) {
   row <- readxl::read_excel(path, range = "B2:G2", col_names = FALSE,
                             col_types = "text", .name_repair = "minimal")
@@ -2525,7 +2556,9 @@ export_io_analysis <- function(sector,
   # -------------------------------------------------------------------------
   # Sheet "Analisis Deskriptif" (sebelumnya "GDP")
   openxlsx::addWorksheet(wb, "Analisis Deskriptif")
-  openxlsx::writeData(wb, sheet = "Analisis Deskriptif", x = dplyr::rename(gdp_baseline, NTB = GDP, NTB_PROP = GDP_PROP))
+  display_gdp <- land_report(gdp_baseline, sector, !is.na(linkage_result$ITBL))
+  openxlsx::writeData(wb, sheet = "Analisis Deskriptif", x = dplyr::rename(display_gdp, NTB = GDP, NTB_PROP = GDP_PROP))
+  openxlsx::setColWidths(wb, "Analisis Deskriptif", cols = ncol(display_gdp), widths = 56)
   
   openxlsx::addWorksheet(wb, "Leontief_Matrix")
   openxlsx::writeData(wb, sheet = "Leontief_Matrix",

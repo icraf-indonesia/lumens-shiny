@@ -658,12 +658,52 @@ if (nrow(example_sector) == 1 && total_gdp != 0) {
 }
 ```
 
-Luas yang dialokasikan ke sektor dihitung dari luas tiap kelas tutupan lahan dan proporsi alokasi pada tabel input.
+</details>
 
-- **LPC (*Land Productivity Coefficient*)** adalah nilai output bruto per hektare yang dialokasikan (`r money_unit` per ha).
-- **LRC (*Land Requirement Coefficient*)** adalah luas yang dialokasikan per `r money_unit` output bruto (ha per `r money_unit`). LRC adalah kebalikan LPC ketika luas dan output sama-sama positif.
+```{r land-summary}
+ha_fmt <- function(x) formatC(x, format = "f", digits = 2, big.mark = ".", decimal.mark = ",")
+ha <- gdp_baseline$Land_Requirement
+supported <- !is.na(gdp_baseline$LPC)
+inactive_land <- gdp_baseline$OUTPUT == 0
+```
 
-Tabel mengosongkan rasio jika penyebutnya nol.
+**Koefisien Produktivitas Lahan (LPC)** <button type="button" class="effect-tip" aria-label="Output bruto per hektare yang dialokasikan pada tahun dasar">?<span role="tooltip">Output bruto per hektare yang dialokasikan pada tahun dasar.</span></button>
+dan **Koefisien Kebutuhan Lahan (LRC)** <button type="button" class="effect-tip" aria-label="Luas alokasi per satuan output bruto pada tahun dasar">?<span role="tooltip">Luas alokasi per satuan output bruto pada tahun dasar.</span></button>
+
+Dari **`r ha_fmt(sum(ha))` ha** wilayah yang dipetakan, model menghitung LPC dan LRC untuk **`r sum(supported)` sektor** dengan luas alokasi **`r ha_fmt(sum(ha[supported]))` ha**. Alokasi ke sektor tanpa output mencapai **`r ha_fmt(sum(ha[inactive_land]))` ha**. Luas ini tidak menunjukkan lahan yang tersedia untuk pengembangan.
+
+<details class="report-table-toggle land-help">
+<summary>Bagaimana membaca LPC dan LRC?</summary>
+
+LPC menunjukkan nilai output bruto per hektare alokasi. LRC menunjukkan luas alokasi untuk setiap satuan output bruto. Jika luas dan output positif, LRC merupakan kebalikan LPC. Kolom status menjelaskan alasan koefisien dikosongkan.
+
+```{r land-example, results='asis'}
+if (any(supported)) {
+  i <- which(supported)[1]
+  cat(as.character(tags$p(sprintf(
+    "Pada tahun dasar, sektor %s menghasilkan output bruto sebesar %s %s dari alokasi %s ha. Rata-rata outputnya mencapai %s %s per ha.",
+    gdp_baseline$SECTOR[i], ha_fmt(gdp_baseline$OUTPUT[i]), money_unit,
+    ha_fmt(ha[i]), ha_fmt(gdp_baseline$LPC[i]), money_unit))))
+}
+```
+
+</details>
+
+<details class="report-table-toggle land-help">
+<summary>Bagaimana luas wilayah dialokasikan?</summary>
+
+Model mengalikan luas setiap kelas tutupan lahan dengan proporsi yang dialokasikan ke tiap sektor. Misalnya, jika 20% dari 100 ha kebun campuran dialokasikan ke satu sektor, sektor tersebut memperoleh alokasi 20 ha. Perubahan proporsi dapat mengubah LPC dan LRC meskipun output tetap.
+
+Selain alokasi untuk sektor dengan koefisien dan sektor tanpa output, **`r ha_fmt(sum(ha[!supported & !inactive_land]))` ha** dialokasikan ke sektor aktif lainnya. Periksa alokasi ke sektor tanpa output untuk memastikan luas tersebut memang dicatat sebagai sisa alokasi.
+
+</details>
+
+<details class="report-table-toggle land-help">
+<summary>Apa batasan penggunaan indikator ini?</summary>
+
+LPC mengukur produksi bruto. Untuk menilai keuntungan, perhitungkan biaya usaha. Pertimbangkan juga kesempatan kerja, ketersediaan sumber daya, daya dukung lingkungan, dan distribusi manfaat sebelum menetapkan prioritas pengembangan.
+
+Sektor tanpa alokasi langsung dapat bergantung pada ekosistem melalui rantai pasok. Perairan dan hutan yang belum terhubung dengan produksi dalam model tetap dapat memberi manfaat ekonomi dan ekologis. Koefisien tahun dasar belum memperhitungkan perubahan teknologi, kualitas lahan, harga, atau kapasitas produksi pada masa mendatang.
 
 </details>
 
@@ -684,8 +724,9 @@ dt_gdp <- gdp_baseline %>%
     `Permintaan akhir` = FD,
     !!col_fd_output := if_else(OUTPUT == 0, NA_real_, Prop_FD),
     !!col_area := Land_Requirement,
-    !!col_lrc := if_else(OUTPUT == 0, NA_real_, LRC),
-    !!col_lpc := if_else(Land_Requirement == 0, NA_real_, LPC)
+    !!col_lrc := LRC,
+    !!col_lpc := LPC,
+    `Status koefisien lahan` = Status_Lahan
   )
 
 DT::datatable(
