@@ -164,14 +164,14 @@ find_report_template <- function(filename = "ta-regeco-projection.Rmd") {
 
 # ---- Indicator metadata ----
 indicator_meta <- list(
-  PDRB_Total_Juta          = list(label = "PDRB Total (satuan input)",                       col = "GDP"),
-  Serapan_TK_Orang         = list(label = "Serapan Tenaga Kerja (Orang)",               col = "LABOUR"),
-  Pendapatan_TK_Juta       = list(label = "Pendapatan Tenaga Kerja (satuan input)",          col = "INCOME"),
+  PDRB_Total_Juta          = list(label = "NTB Total (satuan input)",                       col = "GDP"),
+  Serapan_TK_Orang         = list(label = "Kebutuhan Tenaga Kerja (Orang)",               col = "LABOUR"),
+  Pendapatan_TK_Juta       = list(label = "Kompensasi Tenaga Kerja (satuan input)",          col = "INCOME"),
   Surplus_Usaha_Bruto_Juta = list(label = "Surplus Usaha Bruto (satuan input)",              col = "SURPLUS"),
   Output_Total_Juta        = list(label = "Output Total (satuan input)",                     col = "OUTPUT"),
   # ---- per-kapita ----
-  PDRB_per_Kapita_Juta     = list(label = "PDRB per Kapita (satuan input/Orang)",            col = "GDP_PER_CAPITA"),
-  Pendapatan_per_Kapita_Juta = list(label = "Pendapatan TK per Kapita (satuan input/Orang)", col = "INCOME_PER_CAPITA")
+  PDRB_per_Kapita_Juta     = list(label = "NTB per Kapita (satuan input/Orang)",            col = "GDP_PER_CAPITA"),
+  Pendapatan_per_Kapita_Juta = list(label = "Kompensasi TK per Penduduk (satuan input/Orang)", col = "INCOME_PER_CAPITA")
 )
 
 indicator_choices <- setNames(
@@ -2121,9 +2121,9 @@ server <- function(input, output, session) {
       
       # --- Siapkan data untuk report ---
       indicator_labels <- list(
-        "GDP"     = "PDRB (satuan input)",
-        "LABOUR"  = "Serapan Tenaga Kerja (Orang)",
-        "INCOME"  = "Pendapatan Tenaga Kerja (satuan input)",
+        "GDP"     = "NTB (satuan input)",
+        "LABOUR"  = "Kebutuhan Tenaga Kerja (Orang)",
+        "INCOME"  = "Kompensasi Tenaga Kerja (satuan input)",
         "SURPLUS" = "Surplus Usaha Bruto (satuan input)",
         "OUTPUT"  = "Output Total (satuan input)"
       )
@@ -2223,6 +2223,9 @@ server <- function(input, output, session) {
             scale_assumed = profile_info$scale_assumed,
             location = location_val,
             years              = result$res$baseline_meta$years,
+            land_input = baseline_data()$baseline$projection_area_bau,
+            land_flags = setNames(baseline_data()$baseline$constrained,
+                                  baseline_data()$baseline$gdp_baseline$SECTOR),
             sector_names       = result$res$baseline_meta$sector_names,
             result_scenario    = as.data.frame(result$res$scenario),
             result_bau         = as.data.frame(hasil_bau()$scenario),
@@ -2321,10 +2324,10 @@ server <- function(input, output, session) {
           dplyr::group_by(YEAR) |>
           dplyr::summarise(
             Populasi            = dplyr::first(POPULATION),
-            PDRB_Total_Juta     = sum(GDP, na.rm = TRUE),
-            PDRB_per_Kapita     = dplyr::first(GDP_PER_CAPITA),
-            Income_Total_Juta   = sum(INCOME, na.rm = TRUE),
-            Income_per_Kapita   = dplyr::first(INCOME_PER_CAPITA),
+            NTB_Total           = sum(GDP),
+            NTB_per_Kapita      = dplyr::first(GDP_PER_CAPITA),
+            Kompensasi_Total    = sum(INCOME),
+            Kompensasi_per_Kapita = dplyr::first(INCOME_PER_CAPITA),
             .groups = "drop"
           )
         openxlsx::addWorksheet(wb, "Per_Kapita")
@@ -2355,6 +2358,27 @@ server <- function(input, output, session) {
       openxlsx::addWorksheet(wb, "Metadata")
       openxlsx::writeData(wb, "Metadata", meta)
       
+      unit <- baseline_data()$baseline$profile$unit_label
+      series <- list(BAU = hasil_bau()$scenario)
+      if (any(hasil_proyeksi()$active %in% c("A1", "A2", "A3")))
+        series$Intervensi <- hasil_proyeksi()$scenario
+      add_check <- function(sheet, data) {
+        openxlsx::addWorksheet(wb, sheet)
+        openxlsx::writeData(wb, sheet, data)
+        openxlsx::setColWidths(wb, sheet, cols = seq_along(data), widths = "auto")
+      }
+      add_check("Pasokan", dplyr::bind_rows(lapply(series, function(d) {
+        dplyr::transmute(d, Tahun = YEAR, Sektor = SECTOR, Satuan = unit, Output = OUTPUT,
+                         Kebutuhan_Antara = INTERMEDIATE_DEMAND, Permintaan_Akhir = FD,
+                         Kesenjangan = SUPPLY_GAP)
+      }), .id = "Proyeksi"))
+      add_check("Kebutuhan_TK", dplyr::bind_rows(lapply(series, labour_diagnostic), .id = "Proyeksi"))
+      add_check("Keterangan", data.frame(
+        Kolom = c("GDP", "INCOME", "SURPLUS", "LABOUR", "FD", "SUPPLY_GAP", "Rasio_Persen", "Satuan moneter"),
+        Arti = c("Nilai tambah bruto (NTB)", "Kompensasi tenaga kerja", "Surplus usaha bruto",
+                 "Kebutuhan tenaga kerja (orang)", "Output dikurangi kebutuhan antara domestik",
+                 "Kebutuhan antara yang melebihi output. Model tidak menambahkan impor.",
+                 "Kebutuhan tenaga kerja dibagi seluruh penduduk, dalam persen", unit)))
       openxlsx::saveWorkbook(wb, file, overwrite = TRUE)
     }
   )
