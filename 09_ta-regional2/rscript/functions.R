@@ -89,6 +89,12 @@ check_and_install_packages <- function(required_packages) {
 #'
 #' @export
 create_area_matrix <- function(projection_long) {
+  if (anyNA(projection_long$ID) || any(!is.finite(projection_long$YEAR)) ||
+      anyDuplicated(projection_long[c("ID", "YEAR")]) ||
+      any(!is.finite(projection_long$AREA)) || any(projection_long$AREA < 0) ||
+      nrow(projection_long) != length(unique(projection_long$ID)) * length(unique(projection_long$YEAR))) {
+    stop("Periksa ID, tahun dan luas. Setiap kelas harus memiliki satu luas nonnegatif per tahun.")
+  }
   years <- sort(unique(projection_long$YEAR))
   ids <- sort(unique(projection_long$ID))
   
@@ -188,6 +194,45 @@ read_input_file <- function(path, sheet = NULL, skip = 0, header = FALSE, as_mat
   }
   
   return(data)
+}
+
+# Read metadata separately so downloads work before the projection is run.
+projection_money <- function(path = NULL, profile = NULL) {
+  if (!is.null(path)) {
+    if (grepl("[.]rds$", path, ignore.case = TRUE)) {
+      obj <- readRDS(path)
+      profile <- obj$profile %||% obj$metadata$profile
+    } else {
+      sheet <- intersect(c("Profile Data", "Profil Data", "0. Profil Data", "Profile", "Profil"),
+                         readxl::excel_sheets(path))[1]
+      profile <- list()
+      if (!is.na(sheet)) {
+        tab <- readxl::read_excel(path, sheet = sheet, col_types = "text")
+        keys <- tolower(trimws(tab[[1]]))
+        for (field in c("mata uang", "currency", "faktor pengali nilai moneter", "asal faktor")) {
+          if (field %in% keys) {
+            val <- tab[[2]][match(field, keys)]
+            if (field == "faktor pengali nilai moneter") profile$currency_multiplier <- val
+            if (field == "asal faktor") profile$scale_assumed <- grepl("tidak tercatat", val)
+            if (field %in% c("mata uang", "currency")) profile$currency <- val
+          }
+        }
+      }
+    }
+  }
+  assumed <- !("currency_multiplier" %in% names(profile))
+  scale <- if (assumed) 1e6 else suppressWarnings(as.numeric(profile$currency_multiplier))
+  if (length(scale) != 1L || !is.finite(scale) || scale <= 0) stop("Faktor pengali nilai moneter tidak valid.")
+  code <- profile$currency
+  if (!length(code) || is.na(code) || !nzchar(trimws(code))) code <- "Rp"
+  code <- trimws(gsub("(?i)^(juta|ribu|miliar) +| +(juta|ribu|miliar)$", "", trimws(code), perl = TRUE))
+  if (toupper(code) %in% c("RP", "IDR", "RUPIAH")) code <- "IDR"
+  prefix <- if (code == "IDR") "Rp" else code
+  word <- switch(format(scale, scientific = FALSE, trim = TRUE),
+    "1" = "", "1000" = "ribu", "1000000" = "juta", "1000000000" = "miliar",
+    "1000000000000" = "triliun", format(scale, scientific = FALSE, trim = TRUE))
+  list(currency = code, currency_multiplier = scale, scale_assumed = assumed || isTRUE(profile$scale_assumed),
+       unit_label = trimws(paste(prefix, word)), currency_prefix = prefix)
 }
 
 #' Load projection baseline data from Excel or RDS
@@ -362,6 +407,9 @@ load_projection_baseline <- function(path, projection_area_file_bau) {
     }
     
     gdp_baseline <- read_input_file(path, sheet = gdp_sheet, header = TRUE)
+    # Descriptive exports now use NTB labels. Keep the internal GDP fields.
+    if (!"GDP" %in% names(gdp_baseline)) gdp_baseline$GDP <- gdp_baseline$NTB
+    if (!"GDP_PROP" %in% names(gdp_baseline)) gdp_baseline$GDP_PROP <- gdp_baseline$NTB_PROP
     if (is.null(gdp_baseline$CATEGORY)) {
       gdp_baseline$CATEGORY <- rep("Unknown", nrow(gdp_baseline))
     }
@@ -500,8 +548,25 @@ load_projection_baseline <- function(path, projection_area_file_bau) {
   # =====================================================
   sector_idx <- which(code_registry$Type == "Sector")
   
+  money <- if (exists("io", inherits = FALSE)) {
+    projection_money(profile = io$profile %||% io$metadata$profile)
+  } else projection_money(path)
+  profile[names(money)] <- money
+  if (money$scale_assumed) warning("Faktor pengali tidak tercatat. Asumsi format lama: 1.000.000.")
   projection_area_bau <- read_input_file(projection_area_file_bau, header = TRUE)
   
+  if (!all(c("ID", "LC") %in% names(projection_area_bau)) ||
+      anyDuplicated(projection_area_bau$ID) || anyNA(projection_area_bau$LC) ||
+      anyDuplicated(trimws(projection_area_bau$LC))) stop("Periksa ID dan nama kelas proyeksi BAU.")
+  lookup <- if (exists("io", inherits = FALSE)) io$landuse_table else if ("Land_Cover" %in% readxl::excel_sheets(path)) {
+    read_input_file(path, sheet = "Land_Cover", header = TRUE)
+  }
+  if (!is.null(lookup)) {
+    pos <- match(lookup$ID, projection_area_bau$ID)
+    if (length(pos) != nrow(projection_area_bau) || anyNA(pos) || anyDuplicated(pos) ||
+        !identical(trimws(lookup$LC), trimws(projection_area_bau$LC[pos])))
+      stop("Samakan ID dan nama tutupan lahan BAU dengan hasil deskriptif.")
+  }
   projection_long_bau <- projection_area_bau |>
     tidyr::pivot_longer(
       cols = -c(ID, LC),
@@ -511,6 +576,7 @@ load_projection_baseline <- function(path, projection_area_file_bau) {
     dplyr::mutate(YEAR = as.numeric(YEAR))
   
   area_matrix_bau <- create_area_matrix(projection_long_bau)
+  if (!is.null(lookup)) area_matrix_bau <- area_matrix_bau[as.character(lookup$ID), , drop = FALSE]
   
   # =====================================================
   # RETURN
@@ -554,7 +620,7 @@ load_projection_baseline <- function(path, projection_area_file_bau) {
 #'   \item{io_changes}{Tibble perubahan IO atau NULL}
 #'
 #' @export
-load_scenario_inputs <- function(sc_input, P_default) {
+load_scenario_inputs <- function(sc_input, P_default, profile = NULL) {
   
   # --- A. Land Distribution (sheet "land_proportion") ------------------------
   # Default: gunakan P_default baseline
@@ -661,13 +727,25 @@ load_scenario_inputs <- function(sc_input, P_default) {
     )
     
     # 2. Ekstraksi & Konversi Kolom secara Fleksibel (Mendukung Template Baru & Lama)
-    if ("LPC SKENARIO 2 (Rp Juta/Ha)" %in% colnames(lpc_sc)) {
-      # Format Template produktivitas_lpc.xlsx Baru
-      lpc_sc$LPC_S2 <- as.numeric(lpc_sc$`LPC SKENARIO 2 (Rp Juta/Ha)`)
-      
-      if ("TARGET GROWTH FACTOR (%)" %in% colnames(lpc_sc)) {
-        lpc_sc$Growth_Factor <- as.numeric(lpc_sc$`TARGET GROWTH FACTOR (%)`)
+    legacy <- "LPC SKENARIO 2 (Rp Juta/Ha)"
+    if (any(c("LPC_S2", legacy) %in% names(lpc_sc))) {
+      target <- projection_money(profile = profile)
+      from <- target
+      if ("Monetary_Unit" %in% readxl::excel_sheets(sc_input$lpc)) {
+        meta <- readxl::read_excel(sc_input$lpc, sheet = "Monetary_Unit")
+        if (nrow(meta) != 1L || !all(c("currency", "currency_multiplier") %in% names(meta))) {
+          stop("Metadata satuan LPC tidak lengkap.")
+        }
+        from <- projection_money(profile = as.list(meta))
+      } else if (legacy %in% names(lpc_sc)) {
+        from <- projection_money(profile = list(currency = "IDR", currency_multiplier = 1e6))
       }
+      if (!identical(from$currency, target$currency)) stop("Mata uang LPC berbeda dari data dasar.")
+      field <- if ("LPC_S2" %in% names(lpc_sc)) "LPC_S2" else legacy
+      lpc_sc$LPC_S2 <- as.numeric(lpc_sc[[field]]) * from$currency_multiplier / target$currency_multiplier
+      if (legacy %in% names(lpc_sc)) lpc_sc[[legacy]] <- NULL
+      growth <- intersect(c("TARGET GROWTH FACTOR (%)", "TARGET GROWTH (%)"), names(lpc_sc))
+      if (length(growth)) lpc_sc$Growth_Factor <- as.numeric(lpc_sc[[growth[1]]])
     } else if ("Increment_Rate" %in% colnames(lpc_sc)) {
       # Format Skrip Lama
       lpc_sc$Increment_Rate <- as.numeric(lpc_sc$Increment_Rate)
@@ -817,15 +895,8 @@ load_population_projection <- function(path, sheet = 1) {
   years <- suppressWarnings(as.integer(df[[year_col]]))
   pops  <- suppressWarnings(as.numeric(df[[pop_col]]))
   
-  # Buang baris dengan NA
-  valid_idx <- !is.na(years) & !is.na(pops) & pops > 0
-  years <- years[valid_idx]
-  pops  <- pops[valid_idx]
-  
-  if (length(years) == 0) {
-    warning("[load_population_projection] Tidak ada baris valid setelah sanitasi.")
-    return(NULL)
-  }
+  if (!length(years) || anyNA(years) || anyDuplicated(years) || any(!is.finite(pops) | pops <= 0))
+    stop("Periksa tahun yang berulang atau kosong dan jumlah penduduk yang tidak positif.")
   
   # ---- 4. Urutkan dan kembalikan tibble ----
   ord <- order(years)
@@ -852,6 +923,9 @@ interpolate_population <- function(pop_df, target_years) {
   if (is.null(pop_df) || nrow(pop_df) == 0) {
     stop("[interpolate_population] pop_df kosong.")
   }
+  if (anyDuplicated(pop_df$Tahun) || any(!is.finite(pop_df$Tahun)) ||
+      any(!is.finite(pop_df$Populasi) | pop_df$Populasi <= 0))
+    stop("Periksa tahun dan jumlah penduduk sebelum interpolasi.")
   
   pop_df <- pop_df[order(pop_df$Tahun), ]
   
@@ -1024,6 +1098,68 @@ get_intensity <- function(intensity_table, sector, period_start, period_end) {
   return(row$Intensity[1])
 }
 
+projection_groups <- function(output, fd, z, land, lpc, rates, constrained, unconstrained, sectors,
+                              allocation, areas, labour, surplus) {
+  n <- length(output)
+  if (nrow(allocation) != n || ncol(allocation) != nrow(areas) || any(!is.finite(allocation)) ||
+      any(allocation < 0 | allocation > 1) || any(abs(colSums(allocation) - 1) > 1e-6))
+    stop("Periksa dimensi dan proporsi alokasi lahan.")
+  for (tbl in list(labour, surplus)) {
+    if (nrow(tbl) != n || (!is.null(tbl$SECTOR) && !identical(as.character(tbl$SECTOR), sectors)))
+      stop("Urutan sektor pengganda berbeda dari tabel deskriptif.")
+  }
+  if (anyNA(sectors) || any(!nzchar(trimws(sectors))) || anyDuplicated(trimws(sectors)) ||
+      any(!is.finite(c(output, fd, z))) || any(output < 0)) {
+    stop("Periksa nama sektor, output, permintaan akhir dan transaksi tahun dasar.")
+  }
+  active <- which(output > 0)
+  if (!length(active) || any(output == 0 & (rowSums(abs(z)) + colSums(abs(z)) + abs(fd)) > 0))
+    stop("Periksa sektor tanpa output yang masih memiliki transaksi.")
+  if (is.null(constrained) && is.null(unconstrained)) {
+    constrained <- as.integer(land > 0 & lpc > 0)
+    unconstrained <- 1 - constrained
+  }
+  if (length(constrained) != n || length(unconstrained) != n ||
+      !all(c(constrained, unconstrained) %in% 0:1) || any(constrained + unconstrained != 1))
+    stop("Periksa status berbasis lahan untuk setiap sektor.")
+  co <- which(constrained[active] == 1)
+  nc <- which(unconstrained[active] == 1)
+  id <- active[co]
+  if (any(!is.finite(c(land[id], lpc[id]))) || any(land[id] <= 0 | lpc[id] <= 0))
+    stop("Sektor aktif berbasis lahan memerlukan luas dan LPC positif pada tahun dasar.")
+  rates <- as.numeric(unlist(rates))
+  if (length(rates) != n || any(!is.finite(rates[active])) || any(rates[active] < -1))
+    stop("Periksa laju pertumbuhan. Isi satu nilai per sektor aktif dalam urutan tabel, minimal -100%.")
+  list(active = active, co = co, nc = nc, rates = rates[active])
+}
+
+# Fixed land output makes final demand a residual. Keep its sign even when supply falls short.
+projection_balance <- function(A, x, nc, demand, year) {
+  intermediate <- drop(A %*% x)
+  fd <- x - intermediate
+  if (any(!is.finite(c(x, intermediate, fd, demand))) || any(x < 0))
+    stop("Output negatif atau hasil tidak valid pada tahun ", year)
+  tol <- sqrt(.Machine$double.eps) * pmax(abs(x), abs(intermediate), abs(fd))
+  if (any(abs(fd[nc] - demand) > tol[nc]))
+    stop("Permintaan akhir tidak konsisten dengan persamaan I-O pada tahun ", year)
+  list(fd = fd, intermediate = intermediate, gap = ifelse(fd < -tol, -fd, 0))
+}
+
+check_projection_results <- function(rows, has_population) {
+  data <- do.call(rbind, rows)
+  required <- names(data)[vapply(data, is.numeric, logical(1))]
+  if (!has_population) required <- setdiff(required, c("POPULATION", "GDP_PER_CAPITA", "INCOME_PER_CAPITA"))
+  if (any(!is.finite(as.matrix(data[required])))) stop("Indikator proyeksi tidak valid. Periksa data input.")
+  data
+}
+
+labour_diagnostic <- function(data) {
+  data |>
+    dplyr::group_by(YEAR) |>
+    dplyr::summarise(Kebutuhan = sum(LABOUR), Penduduk = dplyr::first(POPULATION),
+                     Rasio_Persen = 100 * Kebutuhan / Penduduk, .groups = "drop")
+}
+
 #' Run Projection Scenario (Supply-Constrained Mixed Input-Output Model)
 #'
 #' Accepts any free combination of BAU scenario, Assumption 1, Assumption 2,
@@ -1130,15 +1266,11 @@ run_projection_scenario_bau <- function(
   # ---- Area matrix: use scenario if available, fallback to BAU ----
   area_matrix <- if (use_a1) area_matrix_scenario else area_matrix_bau
   
-  years <- sort(as.numeric(colnames(area_matrix)))
+  years <- as.numeric(colnames(area_matrix))
+  if (!length(years) || any(!is.finite(years)) || is.unsorted(years, strictly = TRUE) ||
+      any(!is.finite(area_matrix)) || any(area_matrix < 0)) stop("Periksa urutan tahun dan luas tutupan lahan.")
   t_max <- length(years)
-  time_step <- if (length(years) > 1) years[2] - years[1] else 1
-  
-  initial_year <- if (!is.null(getOption("initial_year"))) {
-    getOption("initial_year")
-  } else {
-    years[1] - time_step
-  }
+  initial_year <- getOption("initial_year", years[1])
   
   # ---- Interpolasi populasi ke rentang tahun proyeksi ----
   pop_vector <- NULL
@@ -1147,21 +1279,14 @@ run_projection_scenario_bau <- function(
     nrow(pop_projection) > 0
   
   if (has_population) {
-    pop_vector <- tryCatch(
-      interpolate_population(pop_projection, years),
-      error = function(e) {
-        warning("[run_projection] Gagal interpolasi populasi: ", conditionMessage(e))
-        NULL
-      }
-    )
-    if (!is.null(pop_vector) && all(pop_vector > 0)) {
+    pop_vector <- interpolate_population(pop_projection, years)
+    if (all(is.finite(pop_vector) & pop_vector > 0)) {
       message(sprintf(
         "[run_projection] Population projection loaded: %d years, %.0f → %.0f",
         t_max, pop_vector[1], pop_vector[t_max]
       ))
     } else {
-      has_population <- FALSE
-      pop_vector <- NULL
+      stop("Jumlah penduduk harus positif dan tersedia untuk setiap tahun.")
     }
   } else {
     message("[run_projection] No population projection provided; per-capita indicators will be NA.")
@@ -1183,7 +1308,10 @@ run_projection_scenario_bau <- function(
   rownames(Z) <- colnames(Z) <- sektor_names
   
   # ---- Filter dummy sectors ----
-  idx_valid    <- which(x_0 > 0)
+  rates <- if (is.null(growth_rate_scenario)) growth_rate else growth_rate_scenario
+  groups <- projection_groups(x_0, Y_0, Z, Land_0, LPC_0, rates, constrained, unconstrained,
+                              sektor_names, P, area_matrix, labour_multiplier, SUB_multiplier)
+  idx_valid <- groups$active
   Z            <- Z[idx_valid, idx_valid, drop = FALSE]
   x_0          <- x_0[idx_valid]
   Y_0          <- Y_0[idx_valid]
@@ -1204,35 +1332,9 @@ run_projection_scenario_bau <- function(
   wage_nominal   <- as.numeric(unlist(labour_multiplier$Labour_Compensation))[idx_valid]
   
   # ---- Growth rate: override if provided ----
-  gr_vec <- if (!is.null(growth_rate_scenario)) growth_rate_scenario else growth_rate
-  gr_vec <- as.numeric(unlist(gr_vec))
-  if (length(gr_vec) != nrow(gdp_baseline)) {
-    warning("growth_rate length mismatch, falling back to 0.")
-    gr_vec <- rep(0, nrow(gdp_baseline))
-  }
-  gr_vec <- gr_vec[idx_valid]
-  gr_vec[is.na(gr_vec)] <- 0
-  
-  # ==========================================================================
-  # 2. IDENTIFY CO / NC SECTORS
-  # ==========================================================================
-  if (is.null(constrained) || is.null(unconstrained)) {
-    constrained   <- as.integer(LPC_0 > 0 & Land_0 > 0)
-    unconstrained <- as.integer(!(LPC_0 > 0 & Land_0 > 0))
-  }
-  
-  co_idx <- which(idx_valid %in% which(constrained == 1))
-  no_idx <- which(idx_valid %in% which(unconstrained == 1))
-  
-  mask_bermasalah <- (Land_0[co_idx] <= 0) | (LPC_0[co_idx] <= 0)
-  if (any(mask_bermasalah)) {
-    co_idx_pindah <- co_idx[mask_bermasalah]
-    co_idx        <- co_idx[!mask_bermasalah]
-    no_idx        <- sort(c(no_idx, co_idx_pindah))
-  }
-  
-  idx_co <- co_idx
-  idx_nc <- no_idx
+  gr_vec <- groups$rates
+  idx_co <- groups$co
+  idx_nc <- groups$nc
   p_0_co <- as.numeric(LPC_0[idx_co])
   m      <- length(idx_co)
   
@@ -1338,7 +1440,7 @@ run_projection_scenario_bau <- function(
   M_nc_nc     <- M_full[idx_nc, idx_nc, drop = FALSE]
   M_nc_nc_inv <- solve(M_nc_nc)
   
-  P_sub <- as.matrix(P[idx_co, , drop = FALSE])
+  P_sub <- as.matrix(P[idx_valid[idx_co], , drop = FALSE])
   storage.mode(P_sub) <- "numeric"
   
   # ==========================================================================
@@ -1400,7 +1502,9 @@ run_projection_scenario_bau <- function(
   
   # ==========================================================================
   # 7. PROJECTION ITERATION
+  Y_out <- matrix(0, nrow = t_max, ncol = n)
   # ==========================================================================
+  intermediate_out <- gap_out <- matrix(0, nrow = t_max, ncol = n)
   x_out             <- matrix(0, nrow = t_max, ncol = n)
   PDRB_sektoral     <- matrix(0, nrow = t_max, ncol = n)
   Inc_sektoral      <- matrix(0, nrow = t_max, ncol = n)
@@ -1444,7 +1548,10 @@ run_projection_scenario_bau <- function(
     x_t         <- numeric(n)
     x_t[idx_co] <- as.vector(x_co_t)
     x_t[idx_nc] <- as.vector(x_nc_t)
-    
+    balance <- projection_balance(A_full, x_t, idx_nc, Y_nc_t, yr)
+    Y_out[k, ] <- balance$fd
+    intermediate_out[k, ] <- balance$intermediate
+    gap_out[k, ] <- balance$gap
     # --- F. Multi-indicator ---
     PDRB_sektoral[k, ]     <- v_c * x_t
     Inc_sektoral[k, ]      <- w_c * x_t
@@ -1489,7 +1596,7 @@ run_projection_scenario_bau <- function(
       LAND_REQUIREMENT               = land_req_t,
       LPC                            = lpc_t,
       LPC_GROWTH_RATE                = lpc_growth_t,
-      FD                             = Y_0,
+      FD                             = Y_out[k, ],
       OUTPUT                         = x_out[k, ],
       GDP                            = PDRB_sektoral[k, ],
       INCOME                         = Inc_sektoral[k, ],
@@ -1500,14 +1607,13 @@ run_projection_scenario_bau <- function(
       # ---- per-kapita untuk sektor terkait ----
       POPULATION                     = pop_k,
       GDP_PER_CAPITA                 = pdrb_per_kapita,
-      INCOME_PER_CAPITA              = inc_per_kapita
+      INCOME_PER_CAPITA              = inc_per_kapita,
+      INTERMEDIATE_DEMAND            = intermediate_out[k, ],
+      SUPPLY_GAP                     = gap_out[k, ]
     )
   }
   
-  final_result <- do.call(rbind, results_list) |>
-    dplyr::mutate(
-      dplyr::across(where(is.numeric), ~ ifelse(!is.finite(.x), 0, .x))
-    )
+  final_result <- check_projection_results(results_list, has_population)
   
   # ==========================================================================
   # 9. LINKAGE COMPARISON BEFORE vs AFTER (ITBL & ITFL)
@@ -1723,15 +1829,11 @@ run_projection_scenario <- function(
   # ---- Area matrix: use scenario if available, fallback to BAU ----
   area_matrix <- if (use_a1) area_matrix_scenario else area_matrix_bau
   
-  years <- sort(as.numeric(colnames(area_matrix)))
+  years <- as.numeric(colnames(area_matrix))
+  if (!length(years) || any(!is.finite(years)) || is.unsorted(years, strictly = TRUE) ||
+      any(!is.finite(area_matrix)) || any(area_matrix < 0)) stop("Periksa urutan tahun dan luas tutupan lahan.")
   t_max <- length(years)
-  time_step <- if (length(years) > 1) years[2] - years[1] else 1
-  
-  initial_year <- if (!is.null(getOption("initial_year"))) {
-    getOption("initial_year")
-  } else {
-    years[1] - time_step
-  }
+  initial_year <- getOption("initial_year", years[1])
   
   # ---- Interpolasi populasi ke rentang tahun proyeksi ----
   pop_vector <- NULL
@@ -1740,21 +1842,14 @@ run_projection_scenario <- function(
     nrow(pop_projection) > 0
   
   if (has_population) {
-    pop_vector <- tryCatch(
-      interpolate_population(pop_projection, years),
-      error = function(e) {
-        warning("[run_projection] Gagal interpolasi populasi: ", conditionMessage(e))
-        NULL
-      }
-    )
-    if (!is.null(pop_vector) && all(pop_vector > 0)) {
+    pop_vector <- interpolate_population(pop_projection, years)
+    if (all(is.finite(pop_vector) & pop_vector > 0)) {
       message(sprintf(
         "[run_projection] Population projection loaded: %d years, %.0f → %.0f",
         t_max, pop_vector[1], pop_vector[t_max]
       ))
     } else {
-      has_population <- FALSE
-      pop_vector <- NULL
+      stop("Jumlah penduduk harus positif dan tersedia untuk setiap tahun.")
     }
   } else {
     message("[run_projection] No population projection provided; per-capita indicators will be NA.")
@@ -1776,7 +1871,10 @@ run_projection_scenario <- function(
   rownames(Z) <- colnames(Z) <- sektor_names
   
   # ---- Filter dummy sectors ----
-  idx_valid    <- which(x_0 > 0)
+  rates <- if (is.null(growth_rate_scenario)) growth_rate else growth_rate_scenario
+  groups <- projection_groups(x_0, Y_0, Z, Land_0, LPC_0, rates, constrained, unconstrained,
+                              sektor_names, P, area_matrix, labour_multiplier, SUB_multiplier)
+  idx_valid <- groups$active
   Z            <- Z[idx_valid, idx_valid, drop = FALSE]
   x_0          <- x_0[idx_valid]
   Y_0          <- Y_0[idx_valid]
@@ -1797,35 +1895,9 @@ run_projection_scenario <- function(
   wage_nominal   <- as.numeric(unlist(labour_multiplier$Labour_Compensation))[idx_valid]
   
   # ---- Growth rate: override if provided ----
-  gr_vec <- if (!is.null(growth_rate_scenario)) growth_rate_scenario else growth_rate
-  gr_vec <- as.numeric(unlist(gr_vec))
-  if (length(gr_vec) != nrow(gdp_baseline)) {
-    warning("growth_rate length mismatch, falling back to 0.")
-    gr_vec <- rep(0, nrow(gdp_baseline))
-  }
-  gr_vec <- gr_vec[idx_valid]
-  gr_vec[is.na(gr_vec)] <- 0
-  
-  # ==========================================================================
-  # 2. IDENTIFY CO / NC SECTORS
-  # ==========================================================================
-  if (is.null(constrained) || is.null(unconstrained)) {
-    constrained   <- as.integer(LPC_0 > 0 & Land_0 > 0)
-    unconstrained <- as.integer(!(LPC_0 > 0 & Land_0 > 0))
-  }
-  
-  co_idx <- which(idx_valid %in% which(constrained == 1))
-  no_idx <- which(idx_valid %in% which(unconstrained == 1))
-  
-  mask_bermasalah <- (Land_0[co_idx] <= 0) | (LPC_0[co_idx] <= 0)
-  if (any(mask_bermasalah)) {
-    co_idx_pindah <- co_idx[mask_bermasalah]
-    co_idx        <- co_idx[!mask_bermasalah]
-    no_idx        <- sort(c(no_idx, co_idx_pindah))
-  }
-  
-  idx_co <- co_idx
-  idx_nc <- no_idx
+  gr_vec <- groups$rates
+  idx_co <- groups$co
+  idx_nc <- groups$nc
   p_0_co <- as.numeric(LPC_0[idx_co])
   m      <- length(idx_co)
   
@@ -1878,7 +1950,7 @@ run_projection_scenario <- function(
   # ==========================================================================
   # 5. SUB-PARTITION (AFTER A3 OVERRIDE)
   # ==========================================================================
-  P_sub <- as.matrix(P[idx_co, , drop = FALSE])
+  P_sub <- as.matrix(P[idx_valid[idx_co], , drop = FALSE])
   storage.mode(P_sub) <- "numeric"
   
   # ==========================================================================
@@ -1941,6 +2013,7 @@ run_projection_scenario <- function(
   # ==========================================================================
   # 7. PROJECTION ITERATION (A3 handled dynamically per-year)
   # ==========================================================================
+  intermediate_out <- gap_out <- matrix(0, nrow = t_max, ncol = n)
   x_out             <- matrix(0, nrow = t_max, ncol = n)
   PDRB_sektoral     <- matrix(0, nrow = t_max, ncol = n)
   Inc_sektoral      <- matrix(0, nrow = t_max, ncol = n)
@@ -2008,7 +2081,10 @@ run_projection_scenario <- function(
     x_t         <- numeric(n)
     x_t[idx_co] <- as.vector(x_co_t)
     x_t[idx_nc] <- as.vector(x_nc_t)
-    
+    balance <- projection_balance(A_t, x_t, idx_nc, Y_nc_t, yr)
+    Y_out[k, ] <- balance$fd
+    intermediate_out[k, ] <- balance$intermediate
+    gap_out[k, ] <- balance$gap
     # --- G. Indikator ---
     PDRB_sektoral[k, ]     <- v_c * x_t
     Inc_sektoral[k, ]      <- w_c * x_t
@@ -2020,7 +2096,6 @@ run_projection_scenario <- function(
     LPC_t_matrix[k, ]      <- p_0_co_t
     
     # --- H. Simpan Y dan linkage ---
-    Y_out[k, ]       <- Y_k
     ITBL_matrix[k, ] <- ITBL_k
     ITFL_matrix[k, ] <- ITFL_k
   }
@@ -2068,14 +2143,13 @@ run_projection_scenario <- function(
       ITFL                           = as.numeric(ITFL_matrix[k, ]),   # <-- dinamis
       POPULATION                     = pop_k,
       GDP_PER_CAPITA                 = pdrb_per_kapita,
-      INCOME_PER_CAPITA              = inc_per_kapita
+      INCOME_PER_CAPITA              = inc_per_kapita,
+      INTERMEDIATE_DEMAND            = intermediate_out[k, ],
+      SUPPLY_GAP                     = gap_out[k, ]
     )
   }
   
-  final_result <- do.call(rbind, results_list) |>
-    dplyr::mutate(
-      dplyr::across(where(is.numeric), ~ ifelse(!is.finite(.x), 0, .x))
-    )
+  final_result <- check_projection_results(results_list, has_population)
   
   # ==========================================================================
   # 9. LINKAGE COMPARISON BEFORE vs AFTER (ITBL & ITFL)

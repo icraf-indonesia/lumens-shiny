@@ -164,14 +164,14 @@ find_report_template <- function(filename = "ta-regeco-projection.Rmd") {
 
 # ---- Indicator metadata ----
 indicator_meta <- list(
-  PDRB_Total_Juta          = list(label = "PDRB Total (Rp Juta)",                       col = "GDP"),
-  Serapan_TK_Orang         = list(label = "Serapan Tenaga Kerja (Orang)",               col = "LABOUR"),
-  Pendapatan_TK_Juta       = list(label = "Pendapatan Tenaga Kerja (Rp Juta)",          col = "INCOME"),
-  Surplus_Usaha_Bruto_Juta = list(label = "Surplus Usaha Bruto (Rp Juta)",              col = "SURPLUS"),
-  Output_Total_Juta        = list(label = "Output Total (Rp Juta)",                     col = "OUTPUT"),
+  PDRB_Total_Juta          = list(label = "NTB Total (satuan input)",                       col = "GDP"),
+  Serapan_TK_Orang         = list(label = "Kebutuhan Tenaga Kerja (Orang)",               col = "LABOUR"),
+  Pendapatan_TK_Juta       = list(label = "Kompensasi Tenaga Kerja (satuan input)",          col = "INCOME"),
+  Surplus_Usaha_Bruto_Juta = list(label = "Surplus Usaha Bruto (satuan input)",              col = "SURPLUS"),
+  Output_Total_Juta        = list(label = "Output Total (satuan input)",                     col = "OUTPUT"),
   # ---- per-kapita ----
-  PDRB_per_Kapita_Juta     = list(label = "PDRB per Kapita (Rp Juta/Orang)",            col = "GDP_PER_CAPITA"),
-  Pendapatan_per_Kapita_Juta = list(label = "Pendapatan TK per Kapita (Rp Juta/Orang)", col = "INCOME_PER_CAPITA")
+  PDRB_per_Kapita_Juta     = list(label = "NTB per Kapita (satuan input/Orang)",            col = "GDP_PER_CAPITA"),
+  Pendapatan_per_Kapita_Juta = list(label = "Kompensasi TK per Penduduk (satuan input/Orang)", col = "INCOME_PER_CAPITA")
 )
 
 indicator_choices <- setNames(
@@ -794,6 +794,18 @@ server <- function(input, output, session) {
     )
   })
   
+  input_money <- reactive({
+    file <- if (isTRUE(input$load_rds)) input$descriptive_rds_file else input$io_output_file
+    req(file)
+    projection_money(file$datapath)
+  })
+  observeEvent(input_money(), {
+    unit <- input_money()$unit_label
+    choices <- indicator_choices
+    names(choices) <- gsub("satuan input", unit, names(choices), fixed = TRUE)
+    updateSelectInput(session, "chart_indicator", choices = choices, selected = input$chart_indicator)
+  })
+
   # ---- Baseline: sektor & LPC dari data deskriptif ----
   baseline_sectors <- reactive({
     gdp <- tryCatch(
@@ -1095,14 +1107,17 @@ server <- function(input, output, session) {
       
       param_df <- data.frame(
         Param = c("Skenario", "Asumsi Lahan", "Asumsi Non-Lahan", "Satuan LPC", "Jumlah Sektor Valid"),
-        Val   = c(scen_nm, "Proyeksi Tutupan Lahan BAU (Business-As-Usual)", "Growth Rate Historis Baseline", "Juta Rupiah / Hektar (Rp Juta/Ha)", as.character(n_sec)),
+        Val   = c(scen_nm, "Proyeksi Tutupan Lahan BAU (Business-As-Usual)", "Growth Rate Historis Baseline", paste0(input_money()$unit_label, "/ha"), as.character(n_sec)),
         stringsAsFactors = FALSE
       )
       openxlsx::writeData(wb, "Skenario_LPC", param_df, startCol = 1, startRow = 6, colNames = FALSE)
       openxlsx::addStyle(wb, "Skenario_LPC", bold_style, rows = 6:10, cols = 1, gridExpand = TRUE)
       
+      openxlsx::addWorksheet(wb, "Monetary_Unit")
+      openxlsx::writeData(wb, "Monetary_Unit", data.frame(currency = input_money()$currency,
+        currency_multiplier = input_money()$currency_multiplier))
       # Header Tabel Utama (Baris 12)
-      headers <- c("NO", "NAMA SEKTOR EKONOMI", "KATEGORI SEKTOR", "LPC BASELINE (Rp Juta/Ha)", "TARGET GROWTH (%)", "LPC SKENARIO 2 (Rp Juta/Ha)", "KETERANGAN / INTERVENSI KEBIJAKAN", "CROP TYPE")
+      headers <- c("NO", "NAMA SEKTOR EKONOMI", "KATEGORI SEKTOR", "LPC_BASELINE", "TARGET GROWTH (%)", "LPC_S2", "KETERANGAN / INTERVENSI KEBIJAKAN", "CROP TYPE")
       openxlsx::writeData(wb, "Skenario_LPC", as.data.frame(t(headers)), startCol = 1, startRow = 12, colNames = FALSE)
       openxlsx::addStyle(wb, "Skenario_LPC", tbl_hdr_style, rows = 12, cols = 1:8, gridExpand = TRUE)
       openxlsx::setRowHeights(wb, "Skenario_LPC", rows = 12, heights = 28)
@@ -1118,9 +1133,9 @@ server <- function(input, output, session) {
           NO = 1:length(sector_names),
           `NAMA SEKTOR ECONOMIC` = sector_names,
           `KATEGORI SEKTOR` = ifelse(!is.na(sec$LPC_Baseline) & sec$LPC_Baseline > 0, "Constrained (Lahan)", "Unconstrained (Non-Lahan)"),
-          `LPC BASELINE (Rp Juta/Ha)` = ifelse(is.na(sec$LPC_Baseline), 0, sec$LPC_Baseline),
+          `LPC_BASELINE` = ifelse(is.na(sec$LPC_Baseline), 0, sec$LPC_Baseline),
           `TARGET GROWTH (%)` = 0,
-          `LPC SKENARIO 2 (Rp Juta/Ha)` = NA_real_,
+          `LPC_S2` = NA_real_,
           `KETERANGAN / INTERVENSI KEBIJAKAN` = "",
           `CROP TYPE` = ifelse(!is.na(sec$LPC_Baseline) & sec$LPC_Baseline > 0, "Annual/Perennial", "None"),
           check.names = FALSE,
@@ -1158,7 +1173,7 @@ server <- function(input, output, session) {
         c(3, "1. Maksud & Tujuan Template", TRUE),
         c(4, "Template ini dirancang untuk memfasilitasi penginputan data produktivitas lahan (LPC / Land Productivity Coefficient) pada Skenario 2 (Skenario Intensifikasi / Inovasi Teknologi Pertanian).", FALSE),
         c(6, "2. Definisi Koefisien LPC", TRUE),
-        c(7, "LPC diukur dalam satuan Juta Rupiah per Hektar (Rp Juta/Ha). Nilai ini mencerminkan total Rupiah output ekonomi yang dihasilkan oleh 1 Hektar tutupan lahan sektoral.", FALSE),
+        c(7, paste0("LPC menunjukkan nilai output bruto per hektare dalam ", input_money()$unit_label, "/ha. Kolom F memuat LPC_S2."), FALSE),
         c(9, "3. Cara Pengisian Data", TRUE),
         c(10, "Terdapat 2 cara untuk mengedit skenario ini:", FALSE),
         c(12, "a. Melalui Growth Factor (%)", TRUE),
@@ -1421,7 +1436,7 @@ server <- function(input, output, session) {
                           startCol = 1, startRow = 2)
       openxlsx::addStyle(wb, sheet3, sub_style, rows = 2, cols = 1)
       
-      sec_headers <- c("NO SEKTOR", "NAMA SEKTOR OFFICIAL", "KATEGORI SEKTOR", "LPC BASELINE (Rp Juta/Ha)")
+      sec_headers <- c("NO SEKTOR", "NAMA SEKTOR OFFICIAL", "KATEGORI SEKTOR", paste0("LPC_BASELINE (", input_money()$unit_label, "/ha)"))
       openxlsx::writeData(wb, sheet3,
                           as.data.frame(t(sec_headers)),
                           startCol = 1, startRow = 4, colNames = FALSE)
@@ -1436,7 +1451,7 @@ server <- function(input, output, session) {
           !is.na(sec$LPC_Baseline) & sec$LPC_Baseline > 0,
           "Constrained (Lahan)", "Unconstrained (Non-Lahan)"
         ),
-        `LPC BASELINE (Rp Juta/Ha)` = ifelse(is.na(sec$LPC_Baseline), 0, sec$LPC_Baseline),
+        `LPC_BASELINE` = ifelse(is.na(sec$LPC_Baseline), 0, sec$LPC_Baseline),
         check.names = FALSE, stringsAsFactors = FALSE
       )
       openxlsx::writeData(wb, sheet3, df_sec,
@@ -1543,6 +1558,9 @@ server <- function(input, output, session) {
       projection_area_file_bau = area_file
     )
     
+    if (baseline$profile$scale_assumed) {
+      showNotification("Faktor pengali tidak tercatat. Asumsi format lama: 1.000.000.", type = "warning")
+    }
     # --- Validasi field wajib ---
     required <- c(
       "gdp_baseline", "intermediate_consumption", "P_default",
@@ -1598,7 +1616,7 @@ server <- function(input, output, session) {
     args_a2 <- list()
     if (!is.null(a2_file())) {
       sc_a2 <- load_scenario_inputs(
-        list(lpc = a2_file()$datapath),
+        list(lpc = a2_file()$datapath), profile = baseline$profile,
         P_default = baseline$P_default
       )
       args_a2$lpc_scenario    <- sc_a2$lpc_scenario
@@ -1856,7 +1874,7 @@ server <- function(input, output, session) {
     req(!is.null(res_sc$scenario),  !is.null(res_bau$scenario))
     
     ind_col   <- indicator_meta[[input$chart_indicator]]$col
-    ind_label <- indicator_meta[[input$chart_indicator]]$label
+    ind_label <- sub("satuan input", baseline_data()$profile$unit_label, indicator_meta[[input$chart_indicator]]$label, fixed = TRUE)
     
     df_bau <- agg_by_year(res_bau$scenario, ind_col)
     df_sc  <- agg_by_year(res_sc$scenario,  ind_col)
@@ -2103,11 +2121,11 @@ server <- function(input, output, session) {
       
       # --- Siapkan data untuk report ---
       indicator_labels <- list(
-        "GDP"     = "PDRB (Rp Juta)",
-        "LABOUR"  = "Serapan Tenaga Kerja (Orang)",
-        "INCOME"  = "Pendapatan Tenaga Kerja (Rp Juta)",
-        "SURPLUS" = "Surplus Usaha Bruto (Rp Juta)",
-        "OUTPUT"  = "Output Total (Rp Juta)"
+        "GDP"     = "NTB (satuan input)",
+        "LABOUR"  = "Kebutuhan Tenaga Kerja (Orang)",
+        "INCOME"  = "Kompensasi Tenaga Kerja (satuan input)",
+        "SURPLUS" = "Surplus Usaha Bruto (satuan input)",
+        "OUTPUT"  = "Output Total (satuan input)"
       )
       
       # --- Render HTML report ---
@@ -2150,18 +2168,14 @@ server <- function(input, output, session) {
         warning("[REPORT] profile NULL; menggunakan default.")
         profile_info <- list(
           area_name = "Wilayah Tidak Diketahui",
-          currency  = "Rp Juta"
+          currency  = "IDR"
         )
       }
       
-      unit_value <- if (!is.null(profile_info$currency) &&
-                        nzchar(as.character(profile_info$currency)) &&
-                        !is.na(profile_info$currency)) {
-        as.character(profile_info$currency)
-      } else {
-        "Rp Juta"
-      }
-      
+      if (is.null(profile_info$unit_label)) profile_info <- utils::modifyList(profile_info, projection_money(profile = profile_info))
+      unit_value <- profile_info$unit_label
+      indicator_labels <- lapply(indicator_labels, function(label) sub("satuan input", unit_value, label, fixed = TRUE))
+
       location_val <- if (!is.null(profile_info$area_name) &&
                           nzchar(as.character(profile_info$area_name)) &&
                           !is.na(profile_info$area_name)) {
@@ -2205,8 +2219,13 @@ server <- function(input, output, session) {
             end_year           = end_year_val(),
             time_step          = time_step_val(),
             unit     = unit_value,
+            currency_multiplier = profile_info$currency_multiplier,
+            scale_assumed = profile_info$scale_assumed,
             location = location_val,
             years              = result$res$baseline_meta$years,
+            land_input = baseline_data()$baseline$projection_area_bau,
+            land_flags = setNames(baseline_data()$baseline$constrained,
+                                  baseline_data()$baseline$gdp_baseline$SECTOR),
             sector_names       = result$res$baseline_meta$sector_names,
             result_scenario    = as.data.frame(result$res$scenario),
             result_bau         = as.data.frame(hasil_bau()$scenario),
@@ -2305,10 +2324,10 @@ server <- function(input, output, session) {
           dplyr::group_by(YEAR) |>
           dplyr::summarise(
             Populasi            = dplyr::first(POPULATION),
-            PDRB_Total_Juta     = sum(GDP, na.rm = TRUE),
-            PDRB_per_Kapita     = dplyr::first(GDP_PER_CAPITA),
-            Income_Total_Juta   = sum(INCOME, na.rm = TRUE),
-            Income_per_Kapita   = dplyr::first(INCOME_PER_CAPITA),
+            NTB_Total           = sum(GDP),
+            NTB_per_Kapita      = dplyr::first(GDP_PER_CAPITA),
+            Kompensasi_Total    = sum(INCOME),
+            Kompensasi_per_Kapita = dplyr::first(INCOME_PER_CAPITA),
             .groups = "drop"
           )
         openxlsx::addWorksheet(wb, "Per_Kapita")
@@ -2339,6 +2358,27 @@ server <- function(input, output, session) {
       openxlsx::addWorksheet(wb, "Metadata")
       openxlsx::writeData(wb, "Metadata", meta)
       
+      unit <- baseline_data()$baseline$profile$unit_label
+      series <- list(BAU = hasil_bau()$scenario)
+      if (any(hasil_proyeksi()$active %in% c("A1", "A2", "A3")))
+        series$Intervensi <- hasil_proyeksi()$scenario
+      add_check <- function(sheet, data) {
+        openxlsx::addWorksheet(wb, sheet)
+        openxlsx::writeData(wb, sheet, data)
+        openxlsx::setColWidths(wb, sheet, cols = seq_along(data), widths = "auto")
+      }
+      add_check("Pasokan", dplyr::bind_rows(lapply(series, function(d) {
+        dplyr::transmute(d, Tahun = YEAR, Sektor = SECTOR, Satuan = unit, Output = OUTPUT,
+                         Kebutuhan_Antara = INTERMEDIATE_DEMAND, Permintaan_Akhir = FD,
+                         Kesenjangan = SUPPLY_GAP)
+      }), .id = "Proyeksi"))
+      add_check("Kebutuhan_TK", dplyr::bind_rows(lapply(series, labour_diagnostic), .id = "Proyeksi"))
+      add_check("Keterangan", data.frame(
+        Kolom = c("GDP", "INCOME", "SURPLUS", "LABOUR", "FD", "SUPPLY_GAP", "Rasio_Persen", "Satuan moneter"),
+        Arti = c("Nilai tambah bruto (NTB)", "Kompensasi tenaga kerja", "Surplus usaha bruto",
+                 "Kebutuhan tenaga kerja (orang)", "Output dikurangi kebutuhan antara domestik",
+                 "Kebutuhan antara yang melebihi output. Model tidak menambahkan impor.",
+                 "Kebutuhan tenaga kerja dibagi seluruh penduduk, dalam persen", unit)))
       openxlsx::saveWorkbook(wb, file, overwrite = TRUE)
     }
   )
