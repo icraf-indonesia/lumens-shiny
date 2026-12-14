@@ -15,6 +15,8 @@ params:
   end_year: NA
   time_step: NA
   unit: NA
+  currency_multiplier: 1000000
+  scale_assumed: true
   location: NA
   years: NA
   sector_names: NA
@@ -66,42 +68,15 @@ active_assumptions <- params$assumption_active
 is_scenario <- any(c("A1", "A2", "A3") %in% active_assumptions)
 data_sektoral <- if (is_scenario && !is.null(result_scenario)) result_scenario else result_bau
 
-# Satuan Rupiah mengikuti params$unit
-satuan_uang <- if (!is.null(params$unit) && nzchar(as.character(params$unit)) && 
-                   !is.na(params$unit) && params$unit != "NA") {
-  as.character(params$unit)
-} else {
-  "Rp Juta"  # fallback
-}
-
-# ---------------------------------------------------------------
-# Helper: format dinamis satuan mata uang (input diasumsikan Juta)
-#   - x >= 1e6  -> "Triliun"
-#   - x >= 1e3  -> "Miliar"
-#   - selainnya -> "Juta"
-# Catatan: label satuan kata (Juta/Miliar/Triliun) tetap generik
-# karena params$unit hanya mendeskripsikan satuan dasar (mis. "Rp").
-# ---------------------------------------------------------------
-# Kolom indikator yang bersatuan uang (input diasumsikan Juta)
-money_cols <- c("GDP", "INCOME", "INCOME_PER_CAPITA", "SURPLUS", "OUTPUT")
-
-# Helper: apakah suatu kolom indikator bersatuan uang?
+# Display in the same scale as chart axes and table headings.
+satuan_uang <- params$unit
+money_cols <- c("GDP", "INCOME", "INCOME_PER_CAPITA", "GDP_PER_CAPITA", "SURPLUS", "OUTPUT")
 is_money <- function(col) col %in% money_cols
-
-# Format dinamis: hanya suffix skala (Juta/Miliar/Triliun).
-# Prefix satuan (mis. "Rp") TIDAK ditampilkan karena nama kolom
-# sudah mencantumkan satuan.
-# Argumen `satuan` dipertahankan untuk kompatibilitas pemanggil lama,
-# tetapi tidak dipakai di output.
 format_uang <- function(x, satuan = satuan_uang) {
-  ifelse(is.na(x), "-",
-    ifelse(x == 0, "0",
-      ifelse(x >= 1e6,
-        paste0(format(round(x / 1e6, 2), big.mark = ",", decimal.mark = ".", nsmall = 2), " Triliun"),
-      ifelse(x >= 1e3,
-        paste0(format(round(x / 1e3, 2), big.mark = ",", decimal.mark = ".", nsmall = 2), " Miliar"),
-        paste0(format(round(x, 2), big.mark = ",", decimal.mark = ".", nsmall = 2), " Juta"))))
-  )
+  number <- formatC(x, format = "f", digits = 2, big.mark = ",", decimal.mark = ".")
+  small <- !is.na(x) & x != 0 & abs(x) < 0.01
+  number[small] <- format(signif(x[small], 4), trim = TRUE)
+  ifelse(is.na(x), "-", paste(number, satuan))
 }
 
 # Agregasi by year:
@@ -426,7 +401,7 @@ profil_df <- tibble::tibble(
       safe_val(params$end_year, "?")
     ),
     paste0(safe_val(params$time_step, "?"), " tahun"),
-    safe_val(params$unit, "Rp Juta")
+    paste0(satuan_uang, " (× ", format(params$currency_multiplier, scientific = FALSE), if (params$scale_assumed) ", asumsi format lama)" else ")")
   )
 )
 
@@ -836,15 +811,6 @@ if (!(has_a1 && is_valid_file(file_path_a1)) &&
 # Ringkasan
 
 ```{r summary-table, echo=FALSE, warning=FALSE, message=FALSE}
-# ---- 0. Satuan tampilan: params$unit TANPA kata "Juta" ----
-satuan_dasar <- if (!is.null(params$unit) && nzchar(as.character(params$unit)) &&
-                    !is.na(params$unit) && params$unit != "NA") {
-  u <- as.character(params$unit)
-  trimws(gsub("\\s*Juta\\s*", " ", u, ignore.case = TRUE))
-} else {
-  "Rp"
-}
-
 # ---- 0b. Nama kolom dinamis: "Nilai <initial_year>" & "Nilai <end_year>" ----
 # Fallback ke "Nilai Awal"/"Nilai Akhir" jika tahun NA
 col_nilai_awal  <- if (!is.null(params$initial_year) && !is.na(params$initial_year)) {
@@ -1094,14 +1060,6 @@ growth_bau_pct <- if (!is.na(pdrb_bau_start) && pdrb_bau_start != 0) {
 }
 
 # --- Formatter ---
-fmt_triliun <- function(x) {
-  if (is.na(x)) return("NA")
-  paste0(format(round(x / 1e6, 2), big.mark = ".", decimal.mark = ",", nsmall = 2), " Triliun")
-}
-fmt_uang_penuh <- function(x) {
-  if (is.na(x)) return("-")
-  paste0("Rp ", format(round(x, 0), big.mark = ".", decimal.mark = ","), " Juta")
-}
 fmt_pct <- function(x) {
   if (is.na(x)) return("-")
   paste0(ifelse(x > 0, "+", ""), format(round(x, 2), big.mark = ".", decimal.mark = ",", nsmall = 2), "%")
@@ -1139,16 +1097,12 @@ if (!is_scenario) {
   cat("**, penerapan skenario intervensi (")
   cat(paste(active_assumptions, collapse = ", "))
   cat(") mampu menghasilkan PDRB sebanyak **")
-  cat(params$unit)
-  cat(" ")
   cat(pdrb_sc_fmt)
   cat("** ")
   cat(". Angka tersebut **")
   cat(selisih_pdrb_fmt)
   cat("** lebih besar ketimbang hasil proyeksi PDRB menggunakan skenario BaU ")
   cat("yakni **")
-  cat(params$unit)
-  cat(" ")
   cat(pdrb_bau_fmt)
   cat("** ")
   cat(". Peningkatan ini mencerminkan dampak kumulatif dari intervensi kebijakan ")
@@ -1532,9 +1486,8 @@ if (!has_percap_data) {
     params$end_year, params$location
   ))
   cat(sprintf(
-    "diproyeksikan mencapai **%s** %s per kapita.\n\n",
-    inc_pc_bau_end_fmt <- format_uang(inc_pc_bau_end, satuan_uang),
-    params$unit
+    "diproyeksikan mencapai **%s** per kapita.\n\n",
+    format_uang(inc_pc_bau_end, satuan_uang)
   ))
 } else {
   # Mode: skenario vs BAU
@@ -1557,8 +1510,8 @@ if (!has_percap_data) {
     params$end_year
   ))
   cat(sprintf(
-    "pendapatan per kapita sebesar **%s** %s per kapita — ",
-    inc_pc_selisih_abs_fmt, params$unit
+    "pendapatan per kapita sebesar **%s** per kapita — ",
+    inc_pc_selisih_abs_fmt
   ))
   cat(sprintf(
     "sekitar **%s** lebih tinggi dibandingkan skenario BAU.\n\n",
@@ -1671,27 +1624,15 @@ if (is_scenario) {
   }
 }
 
-# Format nilai uang dengan pemisah ribuan, tanpa skala (karena narasi pakai "triliun")
-fmt_uang_penuh <- function(x) {
-  if (is.na(x)) return("NA")
-  paste0("Rp", format(round(x, 2), big.mark = ",", decimal.mark = ".", nsmall = 0))
-}
-
-# Konversi ke triliun untuk narasi
-fmt_triliun <- function(x) {
-  if (is.na(x)) return("NA")
-  paste0("Rp", format(round(x / 1e6, 2), big.mark = ",", decimal.mark = ".", nsmall = 2), " triliun")
-}
-
 # Format persen (koma desimal untuk narasi Indonesia)
 fmt_persen_1 <- function(x) {
   if (is.na(x)) return("NA")
   paste0(format(round(x, 1), big.mark = ".", decimal.mark = ","), "%")
 }
 
-surplus_bau_fmt         <- fmt_triliun(surplus_bau_end)
-surplus_scenario_fmt    <- fmt_triliun(surplus_scenario_end)
-surplus_selisih_fmt     <- fmt_triliun(surplus_selisih_abs)
+surplus_bau_fmt         <- format_uang(surplus_bau_end)
+surplus_scenario_fmt    <- format_uang(surplus_scenario_end)
+surplus_selisih_fmt     <- format_uang(surplus_selisih_abs)
 surplus_selisih_pct_fmt <- fmt_persen_1(surplus_selisih_pct)
 ```
 

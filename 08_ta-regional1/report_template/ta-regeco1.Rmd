@@ -15,6 +15,8 @@ params:
   linkages: NA
   gdp: NA
   unit: NA
+  currency_multiplier: 1000000
+  scale_assumed: true
   location: NA
   io_period: NA
   io_source: NA      
@@ -30,6 +32,15 @@ params:
 .header-section-number::after {
   content: ".";
 }
+.effect-tip { position:relative; border:1px solid #26756a; border-radius:50%; color:#15564e; background:white; }
+.effect-tip span { display:none; position:absolute; top:110%; left:-5em; z-index:20; width: min(18em, 60vw); padding:.7em; color:white; background:#184b48; border-radius:5px; font-weight:normal; }
+.effect-tip:hover span, .effect-tip:focus span { display:block; }
+.linkage-help { margin: .5em 0; padding: .7em 1em; border-left: 3px solid #287567; background: #f5f9f8; }
+.linkage-help summary { cursor: pointer; font-weight: 600; color: #195447; }
+.linkage-help table col { width: auto !important; }
+.linkage-help table { table-layout: auto; }
+.linkage-help th:last-child { width: 62%; }
+.linkage-help[open] summary { margin-bottom: .7em; }
 .pdrb-assumptions {
   color: #606060;
   font-size: 0.875em;
@@ -63,16 +74,7 @@ library(bslib)
 library(htmltools)
 
 format_dinamis <- function(x) {
-  # x diasumsikan dalam satuan Juta (input awal)
-  ifelse(is.na(x), "-",
-    ifelse(x == 0, "0",
-      ifelse(x >= 1e6, 
-             paste0(format(round(x / 1e6, 2), big.mark = ",", decimal.mark = ".", nsmall = 2), " Triliun"),
-      ifelse(x >= 1e3, 
-             paste0(format(round(x / 1e3, 2), big.mark = ",", decimal.mark = ".", nsmall = 2), " Miliar"),
-             paste0(format(round(x, 2), big.mark = ",", decimal.mark = ".", nsmall = 2), " Juta")))
-    )
-  )
+  format_money_amount(x, params$currency_multiplier)
 }
 
 # Ambil objek dari params
@@ -82,7 +84,11 @@ final_demand.m           <- params$results$final_demand
 added_value.m            <- params$results$added_value
 balance_result           <- params$balance
 linkage_result           <- params$results$linkage_result
-linkages_table           <- params$linkages
+all_linkages             <- params$linkages
+linkages_table           <- all_linkages[!is.na(all_linkages$ITBL), ]
+n_active                 <- nrow(linkages_table)
+n_inactive               <- nrow(all_linkages) - n_active
+n_boundary               <- sum(linkages_table$Quadrant == "Setara dengan rata-rata")
 gdp_baseline             <- params$gdp
 OM                       <- params$results$output_multiplier
 IM                       <- params$results$income_multiplier
@@ -91,8 +97,8 @@ SUBM                     <- params$results$sub_multiplier
 multiplier_table         <- params$multiplier
 validation_status        <- params$results$status
 base_unit                <- trimws(sub("^(juta|miliar|triliun|ribu)\\s+", "", as.character(params$unit), ignore.case = TRUE))
-money_unit               <- if (identical(base_unit, "IDR")) "juta rupiah" else paste("juta", base_unit)
-demand_unit              <- if (identical(base_unit, "IDR")) "Rp1 juta" else paste("1 juta", base_unit)
+money_unit <- monetary_unit(base_unit, params$currency_multiplier)
+demand_unit <- paste0(format(params$currency_multiplier, big.mark = ".", scientific = FALSE), " ", base_unit)
 currency_prefix          <- if (identical(base_unit, "IDR")) "Rp" else paste0(base_unit, " ")
 money_columns            <- c("Nilai tambah bruto", "Output bruto", "Permintaan akhir")
 
@@ -107,12 +113,13 @@ sector_table_options <- function(data, percentage_columns) {
         render = DT::JS(sprintf("function (value, type) {
           if (type !== 'display') return value;
           if (!Number.isFinite(value)) return '';
-          const amount = Math.abs(value);
-          const scale = amount >= 1e6 ? 1e6 : amount >= 1e3 ? 1e3 : 1;
-          const unit = scale === 1e6 ? 'triliun' : scale === 1e3 ? 'miliar' : 'juta';
+          const amount = Math.abs(value) * %s;
+          const i = [1e3, 1e6, 1e9, 1e12].filter(n => amount >= n).length;
+          const scale = 1000 ** i;
+          const unit = ['', 'ribu', 'juta', 'miliar', 'triliun'][i];
           return (value < 0 ? '-' : '') + %s +
             (amount / scale).toLocaleString('en-US', {maximumFractionDigits: 2}) + ' ' + unit;
-        }", money_label))
+        }", jsonlite::toJSON(params$currency_multiplier, auto_unbox = TRUE, digits = NA), money_label))
       ),
       list(
         targets = match(percentage_columns, names(data)) - 1L,
@@ -148,7 +155,7 @@ analysis_log <- tibble::tribble(
   "Data Input dan Parameter",   "",
   "Lokasi",                     as.character(params$location),
   "Periode IO",                 as.character(params$io_period),
-  "Satuan",                     as.character(params$unit),
+  "Satuan",                     money_unit,
   "Berkas Output",              "",
   "Direktori Output",           params$output_dir
 )
@@ -187,8 +194,8 @@ intisari_data <- tibble::tibble(
     as.character(params$location),
     as.character(params$io_period),
     as.character(params$unit),
-    paste0("Juta (nilai aktual = angka × ", 
-           format(1000000, big.mark = ".", scientific = FALSE), ")"),
+    paste0("Sesuai faktor pengali (nilai aktual = angka × ",
+           format(params$currency_multiplier, big.mark = ".", scientific = FALSE), ")"),
     as.character(params$io_source),
     as.character(params$landuse_year),
     as.character(params$landuse_source)
@@ -204,6 +211,10 @@ knitr::kable(
 ) %>%
   kableExtra::kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
 ```
+
+`r if (params$scale_assumed) paste("**Peringatan.**", scale_warning)`
+
+**Satuan input.** Laporan membaca nilai moneter dalam `r money_unit`. Kode mata uang hanya menunjukkan jenis mata uang. Periksa tabel sumber untuk mengetahui apakah nilainya menggunakan harga berlaku (ADHB) atau harga konstan (ADHK), serta apakah transaksi dinilai menurut harga dasar, harga produsen, atau harga pembeli. Metadata laporan tidak memuat kedua keterangan tersebut.
 
 > **Catatan Format Angka:** Seluruh angka dalam laporan ini menggunakan format standar internasional, di mana **titik (.)** digunakan sebagai pemisah desimal dan **koma (,)** digunakan sebagai pemisah ribuan (contoh: `1,234.56`).
 
@@ -389,10 +400,7 @@ if (!is.null(validation_status)) {
 
 ## Peta keterkaitan antarsektor
 
-- **ITBL (Indeks Daya Penyebaran, sumbu mendatar)** menunjukkan respons total output seluruh sektor ketika permintaan akhir pada satu sektor naik.
-- **ITFL (Indeks Derajat Kepekaan, sumbu tegak)** menunjukkan respons output satu sektor ketika permintaan akhir naik sama besar di semua sektor.
-
-Kedua indeks membandingkan respons tersebut dengan rata-rata sektor dalam tabel IO. Garis putus-putus pada nilai 1 menunjukkan rata-ratanya.
+**IDP** (sumbu mendatar) menunjukkan daya penyebaran. **IDK** (sumbu tegak) menunjukkan derajat kepekaan. Garis pada angka 1 menandai rata-rata **`r n_active` sektor aktif** dari `r nrow(all_linkages)` sektor. Sebanyak `r n_inactive` sektor tidak aktif dikecualikan dari peta dan peringkat.
 
 Warna menunjukkan kategori sektor. Arahkan penunjuk ke titik untuk melihat nama sektor dan kuadrannya.
 
@@ -416,8 +424,8 @@ prs_widget %>%
     xaxis = list(range = c(x_rng[1] - x_pad, x_rng[2] + x_pad), fixedrange = FALSE),
     yaxis = list(range = c(y_rng[1] - y_pad, y_rng[2] + y_pad), fixedrange = FALSE),
     legend = list(orientation = "h", traceorder = "normal", itemsizing = "constant",
-                  x = 0, xref = "container", xanchor = "left", y = 0, yref = "container",
-                  yanchor = "bottom", entrywidth = 82, font = list(size = 10))
+                  x = 0, xref = "paper", xanchor = "left", y = -0.22, yref = "paper",
+                  yanchor = "top", entrywidth = 82, font = list(size = 10))
   ) %>%
   config(
     displayModeBar = TRUE,
@@ -427,49 +435,92 @@ prs_widget %>%
   )
 ```
 
-| Kuadran | ITBL | ITFL | Jumlah sektor |
+<details class="linkage-help">
+<summary>Bagaimana membaca IDP dan IDK?</summary>
+
+**Indeks Daya Penyebaran (IDP, ITBL).** Jika permintaan akhir terhadap produk satu sektor bertambah, berapa tambahan output yang diperlukan di seluruh perekonomian? IDP di atas satu berarti respons total output lebih besar daripada rata-rata untuk kenaikan permintaan akhir yang sama pada masing-masing sektor.
+
+**Indeks Derajat Kepekaan (IDK, ITFL).** Jika permintaan akhir setiap sektor aktif bertambah dengan jumlah yang sama, sektor mana yang perlu meningkatkan produksi paling besar? IDK di atas satu menunjukkan respons output sektor tersebut melebihi rata-rata. Indeks ini tidak menunjukkan apakah pasar mampu menyerap tambahan pasokan.
+
+</details>
+
+<details class="linkage-help">
+<summary>Bagaimana menafsirkan keempat kuadran?</summary>
+
+| Kuadran | IDP | IDK | Makna bagi perencana |
+| --- | --- | --- | --- |
+| I | Tinggi | Tinggi | Sektor kunci ini mendorong produksi pemasok dan peka terhadap pertumbuhan permintaan di seluruh sektor. |
+| II | Tinggi | Rendah | Kenaikan permintaan akhir pada sektor ini relatif kuat mendorong produksi pemasok di wilayah tersebut. |
+| III | Rendah | Tinggi | Kebutuhan produksi sektor ini relatif peka terhadap kenaikan permintaan akhir di seluruh sektor. |
+| IV | Rendah | Rendah | Kedua respons berada di bawah rata-rata. Sektor ini tetap dapat berperan penting bagi mata pencaharian masyarakat. |
+
+Tinggi dan rendah menunjukkan posisi terhadap rata-rata. Sektor kunci memiliki IDP dan IDK di atas satu. Sebelum menentukan prioritas pembangunan, pertimbangkan juga nilai tambah, kesempatan kerja, ketersediaan sumber daya, daya dukung lingkungan, dan distribusi manfaat.
+
+</details>
+
+<details class="linkage-help">
+<summary>Bagaimana indeks dihitung dan apa batasannya?</summary>
+
+DBL dan DFL mengukur kebutuhan input langsung melalui jumlah kolom dan baris matriks koefisien teknis. TBL dan TFL menggunakan jumlah kolom dan baris matriks kebalikan Leontief, termasuk permintaan awal serta dampak langsung dan tidak langsung. IDP dan IDK membagi masing-masing nilai total dengan rata-rata sektor aktif (`r round(mean(linkages_table$TBL), 5)`).
+
+Sektor tanpa output dan transaksi tetap tercatat dalam tabel sumber. Indeksnya tidak tersedia. Jika salah satu indeks setara dengan satu dalam batas ketelitian komputasi, sektor berada pada garis acuan. Klasifikasi menggunakan nilai sebelum pembulatan.
+
+Model mengasumsikan kebutuhan input per satuan output tetap. Hasilnya tidak mengukur batas kapasitas produksi, perubahan harga, atau kelayakan lingkungan.
+
+Acuan BPS mencakup *Tabel Interregional Input-Output Indonesia 2016* (hlm. 39–41) dan *Tabel Input-Output Indonesia 2020* (hlm. 26–29).
+
+</details>
+
+| Kuadran | IDP | IDK | Jumlah sektor |
 | --- | --- | --- | ---: |
 | I | Di atas 1 | Di atas 1 | `r sum(linkages_table$Quadrant == "Kuadran I")` |
 | II | Di atas 1 | Di bawah 1 | `r sum(linkages_table$Quadrant == "Kuadran II")` |
 | III | Di bawah 1 | Di atas 1 | `r sum(linkages_table$Quadrant == "Kuadran III")` |
 | IV | Di bawah 1 | Di bawah 1 | `r sum(linkages_table$Quadrant == "Kuadran IV")` |
 
+Sektor pada garis acuan (setara dengan rata-rata) berjumlah `r n_boundary`.
+
 ## Tabel keterkaitan antarsektor
 
-Tabel menyajikan keterkaitan langsung (DBL dan DFL), keterkaitan total (TBL dan TFL), dan indeks total relatif terhadap rata-rata sektor (ITBL dan ITFL).
+Tanda pisah (–) menunjukkan nilai yang tidak tersedia. Tabel menyajikan keterkaitan langsung (DBL dan DFL), keterkaitan total (TBL dan TFL), dan indeks total relatif terhadap rata-rata sektor (IDP dan IDK).
 
-**`r linkages_table$SECTOR[which.max(linkages_table$ITBL)]`** memiliki ITBL tertinggi (`r round(max(linkages_table$ITBL), 3)`). Dengan kenaikan permintaan akhir yang sama besar pada satu sektor, sektor ini menghasilkan respons output total terbesar dalam model.
+**`r linkages_table$SECTOR[which.max(linkages_table$ITBL)]`** memiliki IDP tertinggi (`r round(max(linkages_table$ITBL), 3)`). Dengan kenaikan permintaan akhir yang sama besar pada satu sektor, sektor ini menghasilkan respons output total terbesar dalam model.
 
-**`r linkages_table$SECTOR[which.max(linkages_table$ITFL)]`** memiliki ITFL tertinggi (`r round(max(linkages_table$ITFL), 3)`). Ketika permintaan akhir naik sama besar di semua sektor, sektor ini menunjukkan respons output terbesar dalam model.
+**`r linkages_table$SECTOR[which.max(linkages_table$ITFL)]`** memiliki IDK tertinggi (`r round(max(linkages_table$ITFL), 3)`). Ketika permintaan akhir naik sama besar di semua sektor aktif, sektor ini menunjukkan respons output terbesar dalam model.
 
 ```{r, linkage-table, echo=FALSE, warning=FALSE, message=FALSE}
-dt_linkage <- linkages_table
-if ("ID" %in% colnames(dt_linkage)) dt_linkage$ID <- NULL
+dt_linkage <- dplyr::select(all_linkages, SECTOR, CATEGORY,
+  DBL, TBL, `IDP (ITBL)` = ITBL, DFL, TFL, `IDK (ITFL)` = ITFL, Quadrant)
 
 DT::datatable(
   dt_linkage,
   rownames   = FALSE,
   extensions = "Buttons",
   options    = list(
+    rowCallback = DT::JS("function(row, data) {
+      if (data[8] === 'Tidak aktif') {
+        for (let i = 2; i <= 7; i++) row.cells[i].textContent = '–';
+      }
+    }"),
+    scrollX = TRUE,
     dom     = "Bfrtip",
     buttons = c("copy", "excel", "csv")
   )
 ) %>%
   DT::formatRound(
     columns = c(
-      "DFL", "TFL", "ITFL", "DBL", "TBL", "ITBL",
-      "|TFL-DFL|", "|TBL-DBL|"
+      "DBL", "TBL", "IDP (ITBL)", "DFL", "TFL", "IDK (ITFL)"
     ),
     digits = 3, mark = ","
   )
 ```
 
-# Kontribusi PDRB per Sektor {#kontribusi-pdrb-per-sektor .tabset}
+# Kontribusi NTB per Sektor {#kontribusi-pdrb-per-sektor .tabset}
 
-## Persentase kontribusi PDRB per sektor
+## Persentase kontribusi NTB per sektor
 
 ```{r, pdrb-card, echo=FALSE, warning=FALSE, message=FALSE}
-# 1. Hitung Total PDRB Seluruh Sektor
+# 1. Hitung Total Nilai Tambah Bruto (NTB)
 total_gdp <- sum(gdp_baseline$GDP, na.rm = TRUE)
 
 # 2. Hitung PDRB berdasarkan Lahan / Non-Lahan
@@ -486,8 +537,8 @@ tags$div(
   # Card 1
   tags$div(style = "flex: 1;", 
     value_box(
-      title = tags$div(style = "font-size:14px; font-weight:600;", "Total PDRB Seluruh Sektor"),
-      value = tags$div(style = "font-size:20px; font-weight:700;", paste0("Rp ", format_dinamis(total_gdp))),
+      title = tags$div(style = "font-size:14px; font-weight:600;", "Total Nilai Tambah Bruto (NTB)"),
+      value = tags$div(style = "font-size:20px; font-weight:700;", paste0(currency_prefix, format_dinamis(total_gdp))),
       theme = "bg-primary text-dark"
     )
   ),
@@ -495,8 +546,8 @@ tags$div(
   # Card 2
   tags$div(style = "flex: 1;",
     value_box(
-      title = tags$div(style = "font-size:14px; font-weight:600;", "Total PDRB Sektor Lahan"),
-      value = tags$div(style = "font-size:20px; font-weight:700;", paste0("Rp ", format_dinamis(gdp_constrained))),
+      title = tags$div(style = "font-size:14px; font-weight:600;", "NTB Sektor Berbasis Lahan"),
+      value = tags$div(style = "font-size:20px; font-weight:700;", paste0(currency_prefix, format_dinamis(gdp_constrained))),
       theme = "bg-success text-dark" 
     )
   ),
@@ -504,8 +555,8 @@ tags$div(
   # Card 3
   tags$div(style = "flex: 1;",
     value_box(
-      title = tags$div(style = "font-size:14px; font-weight:600;", "Total PDRB Sektor Non-Lahan"),
-      value = tags$div(style = "font-size:20px; font-weight:700;", paste0("Rp ", format_dinamis(gdp_unconstrained))),
+      title = tags$div(style = "font-size:14px; font-weight:600;", "NTB Sektor Nonbasis Lahan"),
+      value = tags$div(style = "font-size:20px; font-weight:700;", paste0(currency_prefix, format_dinamis(gdp_unconstrained))),
       theme = "bg-warning text-dark" 
     )
   )
@@ -516,9 +567,11 @@ tags$div(
 ```
 
 <details class="pdrb-assumptions">
-<summary>&#42; Asumsi perhitungan PDRB</summary>
+<summary>Bagaimana hubungan NTB dengan PDRB?</summary>
 
-Angka PDRB yang ditampilkan di atas adalah jumlah nilai tambah bruto dari tabel IO. Perhitungan menjumlahkan kompensasi tenaga kerja, surplus usaha bruto, dan pajak neto lainnya atas produksi. Pajak neto atas produk dicatat terpisah. Pengelompokan sektor mengikuti klasifikasi pada tabel input. Dasar harga (ADHB atau ADHK) belum tercatat dalam metadata laporan.
+NTB mencakup kompensasi tenaga kerja, surplus usaha bruto, dan pajak neto lainnya atas produksi. Untuk menghitung PDRB atas dasar harga pasar dari jumlah NTB atas dasar harga dasar, tambahkan pajak neto atas produk yang belum tercakup. Laporan ini menyajikan NTB tanpa penyesuaian tersebut (BPS, Tabel Input-Output Indonesia 2020, hlm. 14 dan 248).
+
+Sebelum membandingkan angka dengan PDRB terbitan BPS, periksa cakupan wilayah, tahun, dasar harga, dan perlakuan pajak dalam tabel sumber.
 
 </details>
 
@@ -568,11 +621,11 @@ DT::datatable(
 ## Proporsi Sektor
 
 ```{r, gdp-donut, echo=FALSE, warning=FALSE, message=FALSE}
-gdp_donut <- generate_gdp_donut_chart(gdp_baseline, sector, currency = base_unit)
+gdp_donut <- generate_gdp_donut_chart(gdp_baseline, sector, currency = base_unit, currency_multiplier = params$currency_multiplier)
 gdp_donut$plot
 ```
 
-Diagram donat menunjukkan kontribusi `r gdp_donut$top_count` sektor terbesar terhadap total PDRB.`r if (nrow(gdp_donut$data) > gdp_donut$top_count) " Sektor sisanya digabung dalam kategori Lainnya."` Sektor `r gdp_donut$data$SECTOR[1]` memiliki PDRB sebesar `r gdp_donut$data$GDP_LABEL[1]`, atau `r scales::number(gdp_donut$data$CONTRIBUTION[1], accuracy = 0.01)`% dari total PDRB.
+Diagram donat menunjukkan kontribusi `r gdp_donut$top_count` sektor terbesar terhadap total NTB.`r if (nrow(gdp_donut$data) > gdp_donut$top_count) " Sektor sisanya digabung dalam kategori Lainnya."` Sektor `r gdp_donut$data$SECTOR[1]` memiliki NTB sebesar `r gdp_donut$data$GDP_LABEL[1]`, atau `r scales::number(gdp_donut$data$CONTRIBUTION[1], accuracy = 0.01)`% dari total NTB.
 
 # Analisis Deskriptif per Sektor {#pdrb-per-sektor}
 
@@ -580,7 +633,7 @@ Diagram donat menunjukkan kontribusi `r gdp_donut$top_count` sektor terbesar ter
 <summary>Cara membaca tabel</summary>
 
 1. Pilih satu sektor. Bandingkan nilai tambah, output bruto, dan permintaan akhirnya.
-2. Baca dua kolom persentase dengan output sektor tersebut sebagai penyebut. Untuk melihat pangsa sektor terhadap total nilai tambah regional, buka bagian [Kontribusi PDRB per Sektor](#kontribusi-pdrb-per-sektor).
+2. Baca dua kolom persentase dengan output sektor tersebut sebagai penyebut. Untuk melihat pangsa sektor terhadap total nilai tambah regional, buka bagian [Kontribusi NTB per Sektor](#kontribusi-pdrb-per-sektor).
 3. Baca luas yang dialokasikan dan koefisien lahan pada baris yang sama.
 
 ```{r sector-ratio-example, results='asis'}
@@ -654,140 +707,119 @@ DT::datatable(
 
 # Respons model IO terhadap kenaikan permintaan akhir (pengganda) {#pengganda .tabset}
 
-Model IO memperkirakan perubahan output, pendapatan, tenaga kerja, dan surplus usaha bruto ketika permintaan akhir pada satu sektor naik. Estimasi mencakup efek langsung dan tidak langsung melalui transaksi antarsektor. Model menggunakan koefisien input yang tetap.
+```{r shock-setup, echo=FALSE}
+shock <- report_shock(gdp_baseline$OUTPUT, params$currency_multiplier)
+shock_label <- paste0(currency_prefix, format_money_amount(shock, 1))
+display_scale <- 1000^max(0, min(4, floor(round(log10(shock)) / 3) - 1))
+display_unit <- monetary_unit(base_unit, display_scale)
+effects <- multiplier_table
+cash <- c("Out.multiplier", "Inc.multiplier", "SUB.multiplier")
+effects[cash] <- lapply(effects[cash], function(x) x * shock / display_scale)
+effects$Lab.multiplier <- effects$Lab.multiplier * shock / params$currency_multiplier
+```
+
+**Jika permintaan akhir naik sebesar `r shock_label` pada satu sektor, apa dampaknya bagi wilayah?**
+
+Setiap baris menyimulasikan kenaikan yang sama pada satu sektor secara terpisah. Nilai contoh berasal dari 0,1% median output sektor aktif, dibulatkan ke pangkat sepuluh terdekat. Besaran ini hanya untuk perbandingan dan bukan prakiraan permintaan. Model mengasumsikan struktur produksi dan produktivitas tenaga kerja tetap.
+
+## Perbandingan
+
+Nilai moneter dalam **`r display_unit`**. Kompensasi dan surplus merupakan bagian dari nilai produksi sehingga tidak boleh ditambahkan lagi ke output. Arahkan penunjuk atau fokuskan tanda tanya untuk membaca penjelasan.
+
+Output <button type="button" class="effect-tip" aria-label="Berapa tambahan nilai produksi bruto yang diperlukan di seluruh sektor?">?<span role="tooltip">Berapa tambahan nilai produksi bruto yang diperlukan di seluruh sektor?</span></button> · Pendapatan Tenaga Kerja <button type="button" class="effect-tip" aria-label="Berapa tambahan kompensasi tenaga kerja yang terkait dengan produksi tersebut?">?<span role="tooltip">Berapa tambahan kompensasi tenaga kerja yang terkait dengan produksi tersebut?</span></button> · Tenaga Kerja <button type="button" class="effect-tip" aria-label="Berapa tambahan kebutuhan tenaga kerja untuk memenuhi kenaikan permintaan akhir?">?<span role="tooltip">Berapa tambahan kebutuhan tenaga kerja untuk memenuhi kenaikan permintaan akhir?</span></button> · Surplus Usaha Bruto <button type="button" class="effect-tip" aria-label="Berapa tambahan surplus usaha bruto sebelum penyusutan yang terkait dengan produksi tersebut?">?<span role="tooltip">Berapa tambahan surplus usaha bruto sebelum penyusutan yang terkait dengan produksi tersebut?</span></button>
+
+```{r impact-table, echo=FALSE}
+impact <- effects[, c("SECTOR", "Out.multiplier", "Inc.multiplier", "Lab.multiplier", "SUB.multiplier")]
+names(impact) <- c("Sektor", "Output bruto", "Kompensasi tenaga kerja", "Kebutuhan tenaga kerja (orang)", "Surplus usaha bruto")
+DT::datatable(impact, rownames = FALSE, extensions = "Buttons", options = list(
+  dom = "Bfrtip", buttons = c("copy", "excel", "csv"),
+  columnDefs = list(list(targets = 1:4, render = DT::JS("function(v, type) {
+    if (v == null) return 'Tidak tersedia';
+    if (type !== 'display') return v;
+    return v !== 0 && Math.abs(v) < 0.01 ? v.toPrecision(3) : v.toLocaleString('en-US',{maximumFractionDigits:2});
+  }")))
+))
+```
+
+<details class="linkage-help">
+<summary>Apakah tambahan kebutuhan tenaga kerja berarti ada lowongan baru?</summary>
+
+Model memperkirakan tambahan kebutuhan tenaga kerja di seluruh sektor dengan asumsi produktivitas tenaga kerja dan struktur produksi tetap. Realisasi penyerapan tenaga kerja bergantung pada kapasitas produksi, jam kerja, dan pemanfaatan tenaga kerja yang sudah tersedia. Nilai pecahan menunjukkan kebutuhan rata-rata menurut model.
+
+</details>
 
 ## Output
 
-Output multiplier menunjukkan besarnya perubahan total output seluruh sektor yang ditimbulkan oleh adanya perubahan permintaan akhir pada suatu sektor. Hasil analisis output multiplier di **`r params$location`** tahun **`r params$io_period`** menunjukkan bahwa sektor *`r multiplier_table$SECTOR[which.max(multiplier_table$Out.multiplier)]`* memiliki nilai output multiplier tertinggi sebesar *`r round(max(multiplier_table$Out.multiplier),3)`*.
+**Pengganda Output** <button type="button" class="effect-tip" aria-label="Berapa tambahan nilai produksi bruto yang diperlukan di seluruh sektor?">?<span role="tooltip">Berapa tambahan nilai produksi bruto yang diperlukan di seluruh sektor?</span></button>
 
-```{r, om-graph, echo=FALSE, warning=FALSE, message=FALSE}
-ggplotly(
-  generate_multiplier_bar_chart(
-    multiplier_table = multiplier_table,
-    sector           = sector,
-    column           = "Out.multiplier",
-    title            = "Top 15 Sektor - Output Multiplier",
-    x_label          = paste0("Tambahan output (", money_unit, ")"),
-    label_width      = 30
-  ),
-  tooltip = "text"
-) %>%
-  layout(margin = list(l = 180)) %>%
-  config(
-    displayModeBar = TRUE,
-    displaylogo = FALSE,
-    modeBarButtonsToRemove = c("select2d", "lasso2d")
-  )
+Kenaikan permintaan akhir sebesar `r shock_label` pada sektor **`r effects$SECTOR[which.max(effects$Out.multiplier)]`** menghasilkan estimasi tambahan output bruto terbesar di wilayah ini.
+
+```{r effect-Out, echo=FALSE, warning=FALSE, message=FALSE}
+ggplotly(generate_multiplier_bar_chart(
+  multiplier_table = effects, sector = sector, column = "Out.multiplier",
+  title = "Tambahan output bruto", top_n = 15,
+  x_label = paste0("Output bruto (", display_unit, ")"), label_width = 30
+), tooltip = "text") %>% layout(margin = list(l = 180))
 ```
 
-Grafik menunjukkan tambahan output dalam `r money_unit` per `r demand_unit` kenaikan permintaan akhir pada sektor yang dipilih.
+## Pendapatan Tenaga Kerja
 
-## Pendapatan
+**Pengganda Pendapatan Tenaga Kerja** <button type="button" class="effect-tip" aria-label="Berapa tambahan kompensasi tenaga kerja yang terkait dengan produksi tersebut?">?<span role="tooltip">Berapa tambahan kompensasi tenaga kerja yang terkait dengan produksi tersebut?</span></button>
 
-Pengganda pendapatan memperkirakan tambahan kompensasi tenaga kerja di seluruh sektor ketika permintaan akhir pada satu sektor meningkat. Di **`r params$location`** tahun **`r params$io_period`**, sektor *`r multiplier_table$SECTOR[which.max(multiplier_table$Inc.multiplier)]`* memiliki nilai tertinggi (`r round(max(multiplier_table$Inc.multiplier), 3)`).
+Kenaikan permintaan akhir sebesar `r shock_label` pada sektor **`r effects$SECTOR[which.max(effects$Inc.multiplier)]`** menghasilkan estimasi tambahan kompensasi tenaga kerja terbesar di wilayah ini.
 
-```{r, inc-graph, echo=FALSE, warning=FALSE, message=FALSE}
-ggplotly(
-  generate_multiplier_bar_chart(
-    multiplier_table = multiplier_table,
-    sector           = sector,
-    column           = "Inc.multiplier",
-    title            = "Top 15 Sektor - Income Multiplier",
-    x_label          = paste0("Tambahan pendapatan (", money_unit, ")"),
-    label_width      = 30
-  ),
-  tooltip = "text"
-) %>%
-  layout(margin = list(l = 180)) %>%
-  config(
-    displayModeBar = TRUE,
-    displaylogo = FALSE,
-    modeBarButtonsToRemove = c("select2d", "lasso2d")
-  )
+```{r effect-Inc, echo=FALSE, warning=FALSE, message=FALSE}
+ggplotly(generate_multiplier_bar_chart(
+  multiplier_table = effects, sector = sector, column = "Inc.multiplier",
+  title = "Tambahan kompensasi tenaga kerja", top_n = 15,
+  x_label = paste0("Kompensasi tenaga kerja (", display_unit, ")"), label_width = 30
+), tooltip = "text") %>% layout(margin = list(l = 180))
 ```
-
-Grafik menunjukkan tambahan pendapatan dalam `r money_unit` per `r demand_unit` kenaikan permintaan akhir pada sektor yang dipilih.
 
 ## Tenaga Kerja
 
-Pengganda tenaga kerja memperkirakan jumlah pekerja tambahan yang diperlukan untuk memenuhi kenaikan permintaan akhir. Di **`r params$location`** tahun **`r params$io_period`**, sektor *`r multiplier_table$SECTOR[which.max(multiplier_table$Lab.multiplier)]`* memiliki pengganda tenaga kerja tertinggi (`r signif(max(multiplier_table$Lab.multiplier), 4)`).
+Baca penjelasan mengenai kebutuhan tenaga kerja pada tab Perbandingan.
 
-```{r, lab-graph, echo=FALSE, warning=FALSE, message=FALSE}
-ggplotly(
-  generate_multiplier_bar_chart(
-    multiplier_table = multiplier_table,
-    sector           = sector,
-    column           = "Lab.multiplier",
-    title            = "Top 15 Sektor - Labour Multiplier",
-    x_label          = "Tambahan pekerja (orang)",
-    digits           = 5,
-    label_width      = 30
-  ),
-  tooltip = "text"
-) %>%
-  layout(margin = list(l = 180)) %>%
-  config(
-    displayModeBar = TRUE,
-    displaylogo = FALSE,
-    modeBarButtonsToRemove = c("select2d", "lasso2d")
-  )
+**Pengganda Tenaga Kerja** <button type="button" class="effect-tip" aria-label="Berapa tambahan kebutuhan tenaga kerja untuk memenuhi kenaikan permintaan akhir?">?<span role="tooltip">Berapa tambahan kebutuhan tenaga kerja untuk memenuhi kenaikan permintaan akhir?</span></button>
+
+Kenaikan permintaan akhir sebesar `r shock_label` pada sektor **`r effects$SECTOR[which.max(effects$Lab.multiplier)]`** menghasilkan estimasi tambahan kebutuhan tenaga kerja terbesar di wilayah ini.
+
+```{r effect-Lab, echo=FALSE, warning=FALSE, message=FALSE}
+ggplotly(generate_multiplier_bar_chart(
+  multiplier_table = effects, sector = sector, column = "Lab.multiplier",
+  title = "Tambahan kebutuhan tenaga kerja", top_n = 15,
+  x_label = paste0("Kebutuhan tenaga kerja (", "orang", ")"), label_width = 30
+), tooltip = "text") %>% layout(margin = list(l = 180))
 ```
-
-Grafik menunjukkan jumlah pekerja tambahan per `r demand_unit` kenaikan permintaan akhir pada sektor yang dipilih.
 
 ## Surplus Usaha Bruto
 
-Pengganda surplus usaha bruto (SUB) memperkirakan tambahan surplus usaha sebelum pengurangan konsumsi modal tetap. Di **`r params$location`** pada tahun **`r params$io_period`**, sektor *`r multiplier_table$SECTOR[which.max(multiplier_table$SUB.multiplier)]`* memiliki pengganda SUB tertinggi (`r round(max(multiplier_table$SUB.multiplier), 3)`).
+**Pengganda Surplus Usaha Bruto** <button type="button" class="effect-tip" aria-label="Berapa tambahan surplus usaha bruto sebelum penyusutan yang terkait dengan produksi tersebut?">?<span role="tooltip">Berapa tambahan surplus usaha bruto sebelum penyusutan yang terkait dengan produksi tersebut?</span></button>
 
-```{r, sub-graph, echo=FALSE, warning=FALSE, message=FALSE}
-ggplotly(
-  generate_multiplier_bar_chart(
-    multiplier_table = multiplier_table,
-    sector           = sector,
-    column           = "SUB.multiplier",
-    title            = "15 sektor teratas untuk pengganda SUB",
-    x_label          = paste0("Tambahan surplus usaha bruto (", money_unit, ")"),
-    label_width      = 30
-  ),
-  tooltip = "text"
-) %>%
-  layout(margin = list(l = 180)) %>%
-  config(
-    displayModeBar = TRUE,
-    displaylogo = FALSE,
-    modeBarButtonsToRemove = c("select2d", "lasso2d")
-  )
+Kenaikan permintaan akhir sebesar `r shock_label` pada sektor **`r effects$SECTOR[which.max(effects$SUB.multiplier)]`** menghasilkan estimasi tambahan surplus usaha bruto terbesar di wilayah ini.
+
+```{r effect-SUB, echo=FALSE, warning=FALSE, message=FALSE}
+ggplotly(generate_multiplier_bar_chart(
+  multiplier_table = effects, sector = sector, column = "SUB.multiplier",
+  title = "Tambahan surplus usaha bruto", top_n = 15,
+  x_label = paste0("Surplus usaha bruto (", display_unit, ")"), label_width = 30
+), tooltip = "text") %>% layout(margin = list(l = 180))
 ```
 
-Grafik menunjukkan tambahan surplus usaha bruto dalam `r money_unit` per `r demand_unit` kenaikan permintaan akhir pada sektor yang dipilih.
+## Koefisien
 
-## Tabel Multiplier per Sektor {#tabel-multiplier-per-sektor}
+Koefisien berikut menunjukkan respons per `r demand_unit` kenaikan permintaan akhir. Output, kompensasi, dan surplus dinyatakan dalam `r money_unit`. Kebutuhan tenaga kerja dinyatakan dalam orang. Nilai sektor tidak aktif tidak tersedia.
 
-```{r, multiplier-table, echo=FALSE, warning=FALSE, message=FALSE}
-multiplier_table_display <- multiplier_table %>%
-  rename(
-    "Sektor"                      = SECTOR,
-    "Kategori"                    = CATEGORY,
-    "Pengganda Output"            = "Out.multiplier",
-    "Pengganda Pendapatan"        = "Inc.multiplier",
-    "Pengganda Tenaga Kerja"      = "Lab.multiplier",
-    "Pengganda Surplus Usaha Bruto" = "SUB.multiplier"
-  )
-
-DT::datatable(
-  multiplier_table_display,
-  rownames   = FALSE,
-  extensions = "Buttons",
-  options    = list(
-    dom     = "Bfrtip",
-    buttons = c("copy", "excel", "csv")
-  )
-) %>%
-  DT::formatRound(
-    c("Pengganda Output", "Pengganda Pendapatan", "Pengganda Surplus Usaha Bruto"),
-    digits = 2
-  ) %>%
-  DT::formatRound("Pengganda Tenaga Kerja", digits = 5)
+```{r multiplier-table, echo=FALSE}
+raw_table <- multiplier_table
+names(raw_table) <- c("Sektor", "Kategori", "Pengganda Output", "Pengganda Pendapatan Tenaga Kerja",
+                      "Pengganda Tenaga Kerja", "Pengganda Surplus Usaha Bruto")
+DT::datatable(raw_table, rownames = FALSE, extensions = "Buttons",
+  options = list(dom = "Bfrtip", buttons = c("copy", "excel", "csv"), scrollX = TRUE,
+    columnDefs = list(list(targets = 2:5, render = DT::JS("function(v,type){
+      if(v == null) return 'Tidak tersedia';
+      return type === 'display' ? Number(v.toPrecision(6)).toString() : v;
+    }")))))
 ```
 
 ------------------------------------------------------------------------

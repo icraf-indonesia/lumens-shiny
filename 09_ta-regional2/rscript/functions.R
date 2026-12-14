@@ -190,6 +190,45 @@ read_input_file <- function(path, sheet = NULL, skip = 0, header = FALSE, as_mat
   return(data)
 }
 
+# Read metadata separately so downloads work before the projection is run.
+projection_money <- function(path = NULL, profile = NULL) {
+  if (!is.null(path)) {
+    if (grepl("[.]rds$", path, ignore.case = TRUE)) {
+      obj <- readRDS(path)
+      profile <- obj$profile %||% obj$metadata$profile
+    } else {
+      sheet <- intersect(c("Profile Data", "Profil Data", "0. Profil Data", "Profile", "Profil"),
+                         readxl::excel_sheets(path))[1]
+      profile <- list()
+      if (!is.na(sheet)) {
+        tab <- readxl::read_excel(path, sheet = sheet, col_types = "text")
+        keys <- tolower(trimws(tab[[1]]))
+        for (field in c("mata uang", "currency", "faktor pengali nilai moneter", "asal faktor")) {
+          if (field %in% keys) {
+            val <- tab[[2]][match(field, keys)]
+            if (field == "faktor pengali nilai moneter") profile$currency_multiplier <- val
+            if (field == "asal faktor") profile$scale_assumed <- grepl("tidak tercatat", val)
+            if (field %in% c("mata uang", "currency")) profile$currency <- val
+          }
+        }
+      }
+    }
+  }
+  assumed <- !("currency_multiplier" %in% names(profile))
+  scale <- if (assumed) 1e6 else suppressWarnings(as.numeric(profile$currency_multiplier))
+  if (length(scale) != 1L || !is.finite(scale) || scale <= 0) stop("Faktor pengali nilai moneter tidak valid.")
+  code <- profile$currency
+  if (!length(code) || is.na(code) || !nzchar(trimws(code))) code <- "Rp"
+  code <- trimws(gsub("(?i)^(juta|ribu|miliar) +| +(juta|ribu|miliar)$", "", trimws(code), perl = TRUE))
+  if (toupper(code) %in% c("RP", "IDR", "RUPIAH")) code <- "IDR"
+  prefix <- if (code == "IDR") "Rp" else code
+  word <- switch(format(scale, scientific = FALSE, trim = TRUE),
+    "1" = "", "1000" = "ribu", "1000000" = "juta", "1000000000" = "miliar",
+    "1000000000000" = "triliun", format(scale, scientific = FALSE, trim = TRUE))
+  list(currency = code, currency_multiplier = scale, scale_assumed = assumed || isTRUE(profile$scale_assumed),
+       unit_label = trimws(paste(prefix, word)), currency_prefix = prefix)
+}
+
 #' Load projection baseline data from Excel or RDS
 #'
 #' Loads descriptive analysis results required to run the projection module.
@@ -362,6 +401,9 @@ load_projection_baseline <- function(path, projection_area_file_bau) {
     }
     
     gdp_baseline <- read_input_file(path, sheet = gdp_sheet, header = TRUE)
+    # Descriptive exports now use NTB labels. Keep the internal GDP fields.
+    if (!"GDP" %in% names(gdp_baseline)) gdp_baseline$GDP <- gdp_baseline$NTB
+    if (!"GDP_PROP" %in% names(gdp_baseline)) gdp_baseline$GDP_PROP <- gdp_baseline$NTB_PROP
     if (is.null(gdp_baseline$CATEGORY)) {
       gdp_baseline$CATEGORY <- rep("Unknown", nrow(gdp_baseline))
     }
@@ -500,6 +542,11 @@ load_projection_baseline <- function(path, projection_area_file_bau) {
   # =====================================================
   sector_idx <- which(code_registry$Type == "Sector")
   
+  money <- if (exists("io", inherits = FALSE)) {
+    projection_money(profile = io$profile %||% io$metadata$profile)
+  } else projection_money(path)
+  profile[names(money)] <- money
+  if (money$scale_assumed) warning("Faktor pengali tidak tercatat. Asumsi format lama: 1.000.000.")
   projection_area_bau <- read_input_file(projection_area_file_bau, header = TRUE)
   
   projection_long_bau <- projection_area_bau |>
@@ -554,7 +601,7 @@ load_projection_baseline <- function(path, projection_area_file_bau) {
 #'   \item{io_changes}{Tibble perubahan IO atau NULL}
 #'
 #' @export
-load_scenario_inputs <- function(sc_input, P_default) {
+load_scenario_inputs <- function(sc_input, P_default, profile = NULL) {
   
   # --- A. Land Distribution (sheet "land_proportion") ------------------------
   # Default: gunakan P_default baseline
@@ -661,13 +708,25 @@ load_scenario_inputs <- function(sc_input, P_default) {
     )
     
     # 2. Ekstraksi & Konversi Kolom secara Fleksibel (Mendukung Template Baru & Lama)
-    if ("LPC SKENARIO 2 (Rp Juta/Ha)" %in% colnames(lpc_sc)) {
-      # Format Template produktivitas_lpc.xlsx Baru
-      lpc_sc$LPC_S2 <- as.numeric(lpc_sc$`LPC SKENARIO 2 (Rp Juta/Ha)`)
-      
-      if ("TARGET GROWTH FACTOR (%)" %in% colnames(lpc_sc)) {
-        lpc_sc$Growth_Factor <- as.numeric(lpc_sc$`TARGET GROWTH FACTOR (%)`)
+    legacy <- "LPC SKENARIO 2 (Rp Juta/Ha)"
+    if (any(c("LPC_S2", legacy) %in% names(lpc_sc))) {
+      target <- projection_money(profile = profile)
+      from <- target
+      if ("Monetary_Unit" %in% readxl::excel_sheets(sc_input$lpc)) {
+        meta <- readxl::read_excel(sc_input$lpc, sheet = "Monetary_Unit")
+        if (nrow(meta) != 1L || !all(c("currency", "currency_multiplier") %in% names(meta))) {
+          stop("Metadata satuan LPC tidak lengkap.")
+        }
+        from <- projection_money(profile = as.list(meta))
+      } else if (legacy %in% names(lpc_sc)) {
+        from <- projection_money(profile = list(currency = "IDR", currency_multiplier = 1e6))
       }
+      if (!identical(from$currency, target$currency)) stop("Mata uang LPC berbeda dari data dasar.")
+      field <- if ("LPC_S2" %in% names(lpc_sc)) "LPC_S2" else legacy
+      lpc_sc$LPC_S2 <- as.numeric(lpc_sc[[field]]) * from$currency_multiplier / target$currency_multiplier
+      if (legacy %in% names(lpc_sc)) lpc_sc[[legacy]] <- NULL
+      growth <- intersect(c("TARGET GROWTH FACTOR (%)", "TARGET GROWTH (%)"), names(lpc_sc))
+      if (length(growth)) lpc_sc$Growth_Factor <- as.numeric(lpc_sc[[growth[1]]])
     } else if ("Increment_Rate" %in% colnames(lpc_sc)) {
       # Format Skrip Lama
       lpc_sc$Increment_Rate <- as.numeric(lpc_sc$Increment_Rate)
