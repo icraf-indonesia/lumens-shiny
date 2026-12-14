@@ -113,7 +113,7 @@ ui <- fluidPage(
       conditionalPanel(
         
         condition = "
-          (input.zone_type == 'raster' && input.zone_raster != '') ||
+          (input.zone_type == 'raster' && input.zone_raster.length > 0) ||
           (input.zone_type == 'shapefile' && input.zone_shapefile.length > 0)
         ",
         
@@ -143,7 +143,6 @@ ui <- fluidPage(
         br(),
         
         hidden(
-          
           downloadButton(
             "download_template",
             "Download Template",
@@ -153,7 +152,6 @@ ui <- fluidPage(
               width:100%;
             "
           )
-          
         )
         
       ),
@@ -166,7 +164,10 @@ ui <- fluidPage(
       
       conditionalPanel(
         
-        condition = "input.generate_template > 0",
+        condition = "
+          (input.zone_type == 'raster' && input.zone_raster.length > 0) ||
+          (input.zone_type == 'shapefile' && input.zone_shapefile.length > 0)
+        ",
         
         h4("3. Data Analisis"),
         
