@@ -639,7 +639,7 @@ preprocess_data <- function(
   plot_choropleth <- leaflet::leaflet(PU_sf) %>%
     
     leaflet::addProviderTiles(
-      leaflet::providers$OpenStreetMap        
+      leaflet::providers$Esri.WorldImagery
     ) %>%
     
     leaflet::addPolygons(
