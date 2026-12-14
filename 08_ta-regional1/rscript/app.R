@@ -186,7 +186,7 @@ ui <- fluidPage(
         conditionalPanel(
           condition = "input.new_lc_area == true",
           fileInput(
-            "landuse_table_file",
+            "landuse_table_file_rds",
             label = label_with_help("Tabel Luas Tutupan Lahan (ha)", "landuse_table_file_rds"),
             accept = c(".xlsx", ".xls"),
             placeholder = "Unggah berkas tabel (.xlsx)"
@@ -315,7 +315,7 @@ server <- function(input, output, session) {
   observeEvent(input$new_lc_area, { rv$new_lc_area <- isTRUE(input$new_lc_area) })
 
   uploaded_landuse_metadata <- reactive({
-    file <- input$landuse_table_file
+    file <- if (isTRUE(input$load_rds)) input$landuse_table_file_rds else input$landuse_table_file
     if (is.null(file)) return(NULL)
     read_landuse_metadata(file$datapath)
   })
@@ -388,7 +388,7 @@ server <- function(input, output, session) {
       if (is.null(input$preprocessing_rds_file)) {
         missing_inputs <- c(missing_inputs, "Preprocessing RDS")
       }
-      if (rv$new_lc_area && is.null(input$landuse_table_file)) {
+      if (rv$new_lc_area && is.null(input$landuse_table_file_rds)) {
         missing_inputs <- c(missing_inputs, "Tabel Luas Tutupan Lahan (ha)")
       }
     }
@@ -451,7 +451,7 @@ server <- function(input, output, session) {
                          input_preprocessing$metadata$timestamp))
           
           if (new_lc_area) {
-            landuse_table_file_path <- input$landuse_table_file$datapath
+            landuse_table_file_path <- input$landuse_table_file_rds$datapath
             luas_area <- read_input_file(landuse_table_file_path, skip = 2, header = TRUE)
           }
         }

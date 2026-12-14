@@ -596,37 +596,21 @@ server <- function(input, output, session) {
   # Handler tombol Reset A1
   observeEvent(input$reset_a1, {
     a1_file(NULL)
-    # Reset UI fileInput dengan JavaScript
-    shinyjs::runjs("
-      var input = document.getElementById('a1_land_file');
-      if (input) { input.value = ''; }
-      var label = input && input.parentElement.querySelector('.form-control');
-      if (label) { label.textContent = 'luc_projection.xlsx'; }
-    ")
+    shinyjs::reset("a1_land_file")
     showNotification("Asumsi 1: Perubahan Lahan dihapus.", type = "warning", duration = 3)
   })
   
   # Handler tombol Reset A2
   observeEvent(input$reset_a2, {
     a2_file(NULL)
-    shinyjs::runjs("
-      var input = document.getElementById('a2_lpc_file');
-      if (input) { input.value = ''; }
-      var label = input && input.parentElement.querySelector('.form-control');
-      if (label) { label.textContent = 'produktivitas_lpc.xlsx'; }
-    ")
+    shinyjs::reset("a2_lpc_file")
     showNotification("Asumsi 2: Peningkatan Produktivitas dihapus.", type = "warning", duration = 3)
   })
   
   # Handler tombol Reset A3
   observeEvent(input$reset_a3, {
     a3_file(NULL)
-    shinyjs::runjs("
-      var input = document.getElementById('a3_io_changes_file');
-      if (input) { input.value = ''; }
-      var label = input && input.parentElement.querySelector('.form-control');
-      if (label) { label.textContent = 'perubahan_io.xlsx'; }
-    ")
+    shinyjs::reset("a3_io_changes_file")
     showNotification("Asumsi 3: Hilirisasi dihapus.", type = "warning", duration = 3)
   })
   
@@ -1683,8 +1667,9 @@ server <- function(input, output, session) {
     if (is.null(hasil)) return(NULL)
     
     list(
-      scenario  = hasil,
-      active    = attr(hasil, "active_assumptions"),
+      scenario   = hasil,
+      active     = attr(hasil, "active_assumptions"),
+      scen_label = isolate(scen_label()),
       baseline_meta = list(
         sector_names = attr(hasil, "sector_names"),
         years        = attr(hasil, "years")
@@ -1826,8 +1811,9 @@ server <- function(input, output, session) {
     if (is.null(hasil)) return(NULL)
     
     list(
-      scenario  = hasil,
-      active    = attr(hasil, "active_assumptions"),
+      scenario   = hasil,
+      active     = attr(hasil, "active_assumptions"),
+      scen_label = isolate(scen_label()),
       baseline_meta = list(
         sector_names = attr(hasil, "sector_names"),
         years        = attr(hasil, "years")
@@ -1881,15 +1867,16 @@ server <- function(input, output, session) {
     
     req(df_bau, df_sc)
     
+    run_label <- if (!is.null(res_sc$scen_label)) res_sc$scen_label else isolate(scen_label())
     df_bau <- df_bau |> dplyr::mutate(Seri = "BAU")
-    df_sc  <- df_sc  |> dplyr::mutate(Seri = scen_label())
+    df_sc  <- df_sc  |> dplyr::mutate(Seri = run_label)
     df_plot <- dplyr::bind_rows(df_bau, df_sc)
     
     if (identical(res_sc$active, "BAU")) {
       df_plot <- df_bau
       df_plot$Seri <- factor(df_plot$Seri, levels = "BAU")
     } else {
-      df_plot$Seri <- factor(df_plot$Seri, levels = c("BAU", scen_label()))
+      df_plot$Seri <- factor(df_plot$Seri, levels = c("BAU", run_label))
     }
     
     p <- ggplot(df_plot, aes(x = YEAR, y = Total, color = Seri, group = Seri)) +
@@ -1907,7 +1894,7 @@ server <- function(input, output, session) {
     
     if (!identical(res_sc$active, "BAU")) {
       p + scale_color_manual(
-        values = setNames(c("#7f8c8d", "#27ae60"), c("BAU", scen_label()))
+        values = setNames(c("#7f8c8d", "#27ae60"), c("BAU", run_label))
       )
     } else {
       p + scale_color_manual(values = c("BAU" = "#7f8c8d"))
@@ -1931,6 +1918,7 @@ server <- function(input, output, session) {
                     suffixes = c("_bau", "_sc"))
     merged$Selisih <- sprintf("%+.2f", (merged$Total_sc / merged$Total_bau - 1) * 100)
     
+    run_label <- if (!is.null(res_sc$scen_label)) res_sc$scen_label else isolate(scen_label())
     out <- data.frame(
       Tahun    = as.character(merged$YEAR),
       BAU      = formatC(round(merged$Total_bau), format = "f", digits = 0, big.mark = ","),
@@ -1938,7 +1926,7 @@ server <- function(input, output, session) {
       Selisih  = merged$Selisih,
       stringsAsFactors = FALSE
     )
-    names(out) <- c("Tahun", "BAU", scen_label(), "Selisih (%)")
+    names(out) <- c("Tahun", "BAU", run_label, "Selisih (%)")
     out
   })
   
@@ -2059,8 +2047,8 @@ server <- function(input, output, session) {
       problems <- c(problems, "Nama skenario belum diisi.")
     }
     
-    if (!is.null(a1_file()) && !("luc_projection" %in% a1_sheets())) {
-      problems <- c(problems, "File Asumsi 1 tidak punya sheet luc_projection.")
+    if (!is.null(a1_file()) && length(a1_sheets()) == 0) {
+      problems <- c(problems, "File Asumsi 1 tidak dapat dibaca atau tidak memiliki sheet.")
     }
     
     d <- output_dir()
