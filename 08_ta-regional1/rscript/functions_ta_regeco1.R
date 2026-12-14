@@ -160,6 +160,7 @@ landuse_year_warning <- function(io_year, landuse_year) {
       landuse_year, io_year
     )
   }
+}
   
 #' Parse consolidated "Tabel IO" sheet into IC, FD, and AV blocks
 #'
