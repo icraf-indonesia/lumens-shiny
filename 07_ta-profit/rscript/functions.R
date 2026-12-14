@@ -102,9 +102,11 @@ read_lookup_file <- function(filepath, sheet = 1) {
 #' plot_categorical_raster(my_raster)
 #' @export
 plot_categorical_raster <- function(raster_object) {
-  # Check if raster_object has a color_pallete column and it contains hex color codes
-  if ("color_palette" %in% names(terra::cats(raster_object)[[1]]) && all(grepl("^#[0-9A-Fa-f]{6}$", terra::cats(raster_object)$color_pallete))) {
-    fill_scale <- ggplot2::scale_fill_manual(values = terra::cats(raster_object)[[1]]$color_palette, na.value = "white")
+  # Check if raster_object has a color_palette column and it contains hex color codes
+  cats_df <- terra::cats(raster_object)[[1]]
+  if (!is.null(cats_df) && "color_palette" %in% names(cats_df) && all(grepl("^#[0-9A-Fa-f]{6}$", cats_df$color_palette))) {
+    pal_values <- stats::setNames(cats_df$color_palette, cats_df[[2]])
+    fill_scale <- ggplot2::scale_fill_manual(values = pal_values, na.value = "white")
   } else {
     # fill_scale <- ggplot2::scale_fill_manual(values = c("#4E79A7", "#F28E2B", "#E15759", "#76B7B2", "#59A14F", "#EDC948", "#B07AA1", "#FF9DA7", "#9C755F","#BAB0AC"), na.value = "white")
     fill_scale <- ggplot2::scale_fill_manual(values = c(
