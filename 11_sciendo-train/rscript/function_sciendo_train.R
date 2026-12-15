@@ -632,12 +632,21 @@ create_list_of_weight_report <- function(woe_report_path, list_woe_report, df_zo
 #'
 #' @export
 generate_sciendo_train_report <- function(output, dir) {
+  tpm_path <- if (!is.null(output$tpm_path)) {
+    output$tpm_path
+  } else if (!is.null(output$inputs$output_dir)) {
+    file.path(output$inputs$output_dir, "baseline_tpm")
+  } else {
+    NULL
+  }
+
   report_params <- list(
     start_time = output$start_time,
     end_time = output$end_time,
     inputs = output$inputs,
     rc_path = output$rc_path,
     woe_report_path = output$woe_report_path,
+    tpm_path = tpm_path,
     rc_egoml_path = output$rc_egoml_path,
     woe_egoml_path = output$woe_egoml_path,
     woe_list = output$woe_list, 
@@ -645,8 +654,15 @@ generate_sciendo_train_report <- function(output, dir) {
   )
   output_file <- paste0("sciendo_train_report_", Sys.Date(), ".html")
   
+  lang <- if (!is.null(output$inputs$lang)) tolower(as.character(output$inputs$lang)) else "id"
+  template_file <- if (identical(lang, "en")) {
+    "../report_template/sciendo_train_report_template_EN.Rmd"
+  } else {
+    "../report_template/sciendo_train_report_template_INA.Rmd"
+  }
+  
   rmarkdown::render(
-    "../report_template/sciendo_train_report_template_INA.Rmd",
+    template_file,
     output_file = output_file,
     output_dir = dir,
     params = report_params
@@ -1547,10 +1563,12 @@ run_sciendo_train_process <- function(lc_t1_path, lc_t2_path, zone_path, lc_look
       factor_path = factor_path,
       year1 = time_points$t1,
       year2 = time_points$t2,
-      output_dir = output_dir
+      output_dir = output_dir,
+      lang = lang
     ),
     rc_path = out_rc$ers,
     woe_report_path = out_woe$weight,
+    tpm_path = tpm_input_dir,
     rc_egoml_path = out_rc$egoml_rc_file,
     woe_egoml_path = out_woe$egoml_woe_file,
     woe_list = woe_list$woe,
@@ -1630,10 +1648,11 @@ analyze_multicollinearity <- function(folder_path, sample_size = 10000, vif_thre
     stop("After removing zero-variance variables, less than 2 variables remain for collinearity analysis.")
   }
   
-  # Calculate VIF
+  # Calculate VIF for all non-zero-variance predictors and stepwise exclusions
+  vif_table <- usdm::vif(sample_df)
+  rownames(vif_table) <- NULL
   vif_result <- vifstep(sample_df, th = vif_threshold)
   high_vif_vars <- vif_result@excluded
-  vif_table <- vif_result@results
   
   # Verbose printing
   if (verbose) {
@@ -3159,4 +3178,168 @@ dir_button_with_help <- function(id, label, title, help_id, label_key = NULL) {
       train_help_icon(help_id)
     )
   )
+}
+
+
+#' Format VIF Table with Multicollinearity Status
+#'
+#' @param vif_df Data frame returned by `analyze_multicollinearity()$vif_table`.
+#' @param status_labels Named character vector with `safe`, `moderate`, `high` labels.
+#' @return Formatted data frame with `Variables`, `VIF`, and `Status` columns.
+format_vif_table <- function(vif_df,
+                             status_labels = c(safe = "Safe (< 5)",
+                                               moderate = "Moderate (5-10)",
+                                               high = "High (> 10)")) {
+  if (is.null(vif_df) || nrow(vif_df) == 0) return(NULL)
+  out <- as.data.frame(vif_df, stringsAsFactors = FALSE)
+  out$VIF <- round(as.numeric(out$VIF), 3)
+  out$Status <- ifelse(
+    is.na(out$VIF), NA_character_,
+    ifelse(
+      out$VIF < 5, status_labels[["safe"]],
+      ifelse(out$VIF <= 10, status_labels[["moderate"]], status_labels[["high"]])
+    )
+  )
+  out <- out[order(-out$VIF), , drop = FALSE]
+  rownames(out) <- NULL
+  out
+}
+
+#' Prepare Planning-Unit Transition Probability Matrix Data
+#'
+#' Reads a Dinamica `single_step*.csv` transition rate file and builds long,
+#' wide (with computed diagonal persistence), and top-10 transition tables.
+#'
+#' @param tpm_file Path to `single_stepXXXXXX.csv`.
+#' @param lc_lookup Land cover lookup data frame (col 1 = ID, col 2 = name).
+#' @return A list with `long_df`, `wide_df`, and `top10_df`, or `NULL` if empty/missing.
+prepare_pu_tpm_data <- function(tpm_file, lc_lookup) {
+  if (is.null(tpm_file) || !file.exists(tpm_file)) return(NULL)
+  raw <- tryCatch(read.csv(tpm_file, stringsAsFactors = FALSE), error = function(e) NULL)
+  if (is.null(raw) || ncol(raw) < 3 || nrow(raw) == 0) return(NULL)
+
+  df <- data.frame(
+    From_ID = suppressWarnings(as.numeric(raw[[1]])),
+    To_ID   = suppressWarnings(as.numeric(raw[[2]])),
+    Rate    = suppressWarnings(as.numeric(raw[[3]])),
+    stringsAsFactors = FALSE
+  )
+  df <- df[!is.na(df$From_ID) & !is.na(df$To_ID) & !is.na(df$Rate), , drop = FALSE]
+  if (nrow(df) == 0) return(NULL)
+
+  lc_map <- data.frame(
+    ID_LC = suppressWarnings(as.numeric(lc_lookup[[1]])),
+    LC    = as.character(lc_lookup[[2]]),
+    stringsAsFactors = FALSE
+  )
+  lc_map <- lc_map[!is.na(lc_map$ID_LC), , drop = FALSE]
+
+  active_ids <- sort(unique(c(df$From_ID, df$To_ID)))
+  id_to_label <- function(ids) {
+    idx <- match(ids, lc_map$ID_LC)
+    lbl <- lc_map$LC[idx]
+    missing <- is.na(lbl) | lbl == ""
+    lbl[missing] <- paste0("LC ", ids[missing])
+    lbl
+  }
+  active_labels <- id_to_label(active_ids)
+
+  grid <- expand.grid(From_ID = active_ids, To_ID = active_ids, stringsAsFactors = FALSE)
+  grid$From <- factor(id_to_label(grid$From_ID), levels = rev(active_labels))
+  grid$To   <- factor(id_to_label(grid$To_ID), levels = active_labels)
+  grid$is_diag <- grid$From_ID == grid$To_ID
+
+  key_df <- paste(df$From_ID, df$To_ID, sep = "_")
+  key_grid <- paste(grid$From_ID, grid$To_ID, sep = "_")
+  matched_rate <- df$Rate[match(key_grid, key_df)]
+  matched_rate[is.na(matched_rate)] <- 0
+  grid$Rate <- ifelse(grid$is_diag, NA_real_, matched_rate)
+
+  n <- length(active_ids)
+  mat <- matrix(0, nrow = n, ncol = n, dimnames = list(active_labels, active_labels))
+  for (r in seq_len(nrow(df))) {
+    fi <- match(df$From_ID[r], active_ids)
+    ti <- match(df$To_ID[r], active_ids)
+    if (!is.na(fi) && !is.na(ti) && fi != ti) {
+      mat[fi, ti] <- df$Rate[r]
+    }
+  }
+  diag(mat) <- pmax(0, 1 - rowSums(mat))
+  mat <- round(mat, 4)
+
+  wide_df <- cbind(
+    data.frame(From = rownames(mat), stringsAsFactors = FALSE, check.names = FALSE),
+    as.data.frame(mat, stringsAsFactors = FALSE, check.names = FALSE)
+  )
+  rownames(wide_df) <- NULL
+
+  off_diag <- grid[!grid$is_diag & !is.na(grid$Rate) & grid$Rate > 0, , drop = FALSE]
+  if (nrow(off_diag) > 0) {
+    off_diag <- off_diag[order(-off_diag$Rate), , drop = FALSE]
+    top10_df <- utils::head(off_diag, 10)
+    top10_df$Transition <- paste0(as.character(top10_df$From), " -> ", as.character(top10_df$To))
+    top10_df$Rate <- round(top10_df$Rate, 4)
+    rownames(top10_df) <- NULL
+  } else {
+    top10_df <- data.frame(Transition = character(0), Rate = numeric(0), stringsAsFactors = FALSE)
+  }
+
+  list(long_df = grid, wide_df = wide_df, top10_df = top10_df)
+}
+
+#' Plot Transition Probability Matrix Heatmap (Off-Diagonal Focus)
+#'
+#' @param long_df Long data frame from `prepare_pu_tpm_data()$long_df`.
+#' @param title Plot title.
+#' @param x_lab X-axis label.
+#' @param y_lab Y-axis label.
+#' @param fill_lab Legend title.
+#' @return A `ggplot` object.
+plot_pu_tpm_heatmap <- function(long_df, title = NULL, x_lab = "To", y_lab = "From", fill_lab = "Rate") {
+  ggplot2::ggplot(long_df, ggplot2::aes(x = To, y = From, fill = Rate)) +
+    ggplot2::geom_tile(color = "white", linewidth = 0.4) +
+    ggplot2::scale_fill_gradient(
+      low = "#eff6ff",
+      high = "#1e40af",
+      na.value = "#e5e7eb",
+      name = fill_lab
+    ) +
+    ggplot2::coord_equal() +
+    ggplot2::labs(title = title, x = x_lab, y = y_lab) +
+    ggplot2::theme_minimal(base_size = 11) +
+    ggplot2::theme(
+      axis.text.x = ggplot2::element_text(angle = 45, hjust = 1, vjust = 1),
+      panel.grid = ggplot2::element_blank(),
+      plot.title = ggplot2::element_text(face = "bold", hjust = 0.5)
+    )
+}
+
+#' Plot Top 10 Land-Cover Transitions Horizontal Bar Chart
+#'
+#' @param top10_df Top-10 data frame from `prepare_pu_tpm_data()$top10_df`.
+#' @param title Plot title.
+#' @param x_lab Transition axis label.
+#' @param y_lab Rate axis label.
+#' @return A `ggplot` object, or `NULL` if `top10_df` is empty.
+plot_pu_tpm_top10 <- function(top10_df, title = NULL, x_lab = "Transition", y_lab = "Annualized Rate") {
+  if (is.null(top10_df) || nrow(top10_df) == 0) return(NULL)
+  df <- top10_df
+  df$Transition <- factor(df$Transition, levels = rev(df$Transition))
+  max_rate <- max(df$Rate, na.rm = TRUE)
+  ggplot2::ggplot(df, ggplot2::aes(x = Transition, y = Rate)) +
+    ggplot2::geom_col(fill = "#2563eb", width = 0.7) +
+    ggplot2::geom_text(
+      ggplot2::aes(label = sprintf("%.4f", Rate)),
+      hjust = -0.1,
+      size = 3.2,
+      color = "#1f2937"
+    ) +
+    ggplot2::coord_flip() +
+    ggplot2::scale_y_continuous(limits = c(0, max_rate * 1.18)) +
+    ggplot2::labs(title = title, x = x_lab, y = y_lab) +
+    ggplot2::theme_minimal(base_size = 11) +
+    ggplot2::theme(
+      panel.grid.major.y = ggplot2::element_blank(),
+      plot.title = ggplot2::element_text(face = "bold", hjust = 0.5)
+    )
 }

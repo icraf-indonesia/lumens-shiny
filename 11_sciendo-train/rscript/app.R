@@ -276,11 +276,18 @@ ui <- fluidPage(
           actionButton("processTrain", i18n$t("btn_run_analysis"),
                        style = "font-size: 18px; padding: 10px 15px; background-color: #4CAF50; color: white;"),
           hidden(
-            actionButton("openReport", i18n$t("btn_open_report"),
-                         style = "font-size: 18px; padding: 10px 15px; background-color: #008CBA; color: white;")
+            div(
+              id = "train_report_actions",
+              style = "display: flex; gap: 8px; width: 100%;",
+              actionButton("openReport", i18n$t("btn_open_report"),
+                           style = "flex: 1; font-size: 15px; padding: 10px 8px; background-color: #008CBA; color: white;"),
+              actionButton("open_output_folder", i18n$t("btn_open_output_folder"),
+                           style = "flex: 1; font-size: 15px; padding: 10px 8px; background-color: #008CBA; color: white;")
+            )
           ),
           hidden(
-            actionButton("open_output_folder", i18n$t("btn_open_output_folder"),
+            actionButton("continue_simulate", i18n$t("btn_continue_simulate"),
+                         icon = icon("arrow-right"),
                          style = "font-size: 18px; padding: 10px 15px; background-color: #008CBA; color: white;")
           ),
           actionButton("returnButton", i18n$t("btn_return_main"),
@@ -952,8 +959,10 @@ server <- function(input, output, session) {
         output$error_messages <- renderText(NULL)
         removeNotification("running_notification")
         showNotification(tr("notif_success", current_lang()), type = "message")
+        shinyjs::show("train_report_actions")
         shinyjs::show("openReport")
         shinyjs::show("open_output_folder")
+        shinyjs::show("continue_simulate")
       }, error = function(e) {
         removeNotification("running_notification")
         output$success_message <- renderText(NULL)
@@ -1013,6 +1022,214 @@ server <- function(input, output, session) {
     stopApp()
   })
   
+  observeEvent(input$continue_simulate, {
+    lang <- current_lang()
+    shinyalert(
+      title = tr("confirm_sim_title", lang),
+      showCancelButton = TRUE,
+      cancelButtonText = tr("btn_close", lang),
+      confirmButtonText = "OK",
+      size = "xs",
+      type = "info",
+      inputId = "confirm_simulate_alert"
+    )
+  })
+
+  observeEvent(input$confirm_simulate_alert, {
+    if (!isTRUE(input$confirm_simulate_alert)) return()
+    lang <- current_lang()
+
+    # Stage uploaded files into a persistent temp directory so they survive Train exiting
+    temp_root <- dirname(tempdir())
+    handoff_dir <- file.path(temp_root, "lumens_sciendo_handoff")
+    if (dir.exists(handoff_dir)) {
+      unlink(handoff_dir, recursive = TRUE, force = TRUE)
+    }
+    dir.create(handoff_dir, recursive = TRUE, showWarnings = FALSE)
+
+    copy_to_handoff <- function(src_path, subdir = NULL) {
+      if (is.null(src_path) || !nzchar(src_path) || !file.exists(src_path)) return(NULL)
+      dest_dir <- if (is.null(subdir)) handoff_dir else file.path(handoff_dir, subdir)
+      dir.create(dest_dir, recursive = TRUE, showWarnings = FALSE)
+      dest_path <- file.path(dest_dir, basename(src_path))
+      file.copy(src_path, dest_path, overwrite = TRUE)
+      normalizePath(dest_path, winslash = "/", mustWork = FALSE)
+    }
+
+    staged_map1 <- copy_to_handoff(rv$map2_file)
+    staged_lc   <- copy_to_handoff(rv$lc_path)
+
+    staged_mapz <- NULL
+    if (identical(input$zone_type, "shapefile") && !is.null(rv$mapz_file) && file.exists(rv$mapz_file)) {
+      shp_stem <- tools::file_path_sans_ext(basename(rv$mapz_file))
+      shp_dir  <- dirname(rv$mapz_file)
+      all_dir_files <- list.files(shp_dir, full.names = TRUE)
+      shp_parts <- all_dir_files[tools::file_path_sans_ext(basename(all_dir_files)) == shp_stem]
+      for (p in shp_parts) {
+        copied <- copy_to_handoff(p, subdir = "zone_shp")
+        if (!is.null(copied) && grepl("\\.shp$", copied, ignore.case = TRUE)) {
+          staged_mapz <- copied
+        }
+      }
+    } else {
+      staged_mapz <- copy_to_handoff(rv$mapz_file)
+    }
+
+    has_wd <- !is.null(rv$wd) && length(rv$wd) > 0 && nzchar(rv$wd[1])
+    wd_str <- if (has_wd) as.character(rv$wd[1]) else ""
+
+    handoff_payload <- list(
+      source = "sciendo_train",
+      created_at = as.character(Sys.time()),
+      map1_file = staged_map1,
+      init_year = rv$map2_year,
+      zone_type = input$zone_type,
+      mapz_file = staged_mapz,
+      lc_path = staged_lc,
+      rc_tif = if (has_wd) normalizePath(file.path(wd_str, "sciendo_factors.tif"), winslash = "/", mustWork = FALSE) else NULL,
+      rc_xml = if (has_wd) normalizePath(file.path(wd_str, "sciendo_factors.tif.aux.xml"), winslash = "/", mustWork = FALSE) else NULL,
+      tm_path = if (has_wd) normalizePath(file.path(wd_str, "baseline_tpm"), winslash = "/", mustWork = FALSE) else NULL,
+      dcf_path = if (has_wd) normalizePath(file.path(wd_str, "woe"), winslash = "/", mustWork = FALSE) else NULL,
+      dinamica_path = rv$dinamica_path,
+      memory_allocation = input$memory_allocation,
+      dinamica_temp_option = input$dinamica_temp_option,
+      lang = lang
+    )
+
+    handoff_json <- normalizePath(file.path(temp_root, "lumens_sciendo_handoff.json"), winslash = "/", mustWork = FALSE)
+    jsonlite::write_json(handoff_payload, handoff_json, auto_unbox = TRUE, pretty = TRUE)
+
+    current_port <- suppressWarnings(as.integer(session$clientData$url_port))
+    if (is.na(current_port) || current_port <= 0L) current_port <- 875L
+
+    is_port_busy <- function(p) {
+      con <- tryCatch(suppressWarnings(socketConnection("127.0.0.1", p, open = "r+", blocking = TRUE, timeout = 0.3)), error = function(e) NULL)
+      if (is.null(con)) return(FALSE)
+      close(con)
+      TRUE
+    }
+
+    target_port <- if (identical(current_port, 875L)) {
+      875L
+    } else if (!is_port_busy(875L)) {
+      875L
+    } else {
+      cand <- 876L:895L
+      free <- cand[!vapply(cand, is_port_busy, logical(1))]
+      if (length(free) > 0L) free[1] else httpuv::randomPort()
+    }
+
+    lumens_dir <- normalizePath("../..", winslash = "/", mustWork = FALSE)
+    rscript_bin <- file.path(R.home("bin"), if (.Platform$OS.type == "windows") "Rscript.exe" else "Rscript")
+    launcher_script <- file.path(handoff_dir, "launch_simulate.R")
+    launcher_log <- file.path(handoff_dir, "launch_simulate.log")
+
+    landing_url_env <- Sys.getenv("LUMENS_LANDING_URL", unset = "")
+    r_libs_env <- paste(.libPaths(), collapse = .Platform$path.sep)
+
+    launcher_lines <- c(
+      sprintf("setwd(%s)", deparse(lumens_dir)),
+      "port_open <- function(p) {",
+      "  con <- tryCatch(suppressWarnings(socketConnection('127.0.0.1', p, open = 'r+', blocking = TRUE, timeout = 0.5)), error = function(e) NULL)",
+      "  if (is.null(con)) return(FALSE)",
+      "  close(con); TRUE",
+      "}",
+      sprintf("target_port <- %dL", target_port),
+      "for (i in seq_len(60)) {",
+      "  if (!port_open(target_port)) break",
+      "  Sys.sleep(0.25)",
+      "}",
+      "Sys.sleep(0.6)",
+      sprintf("Sys.setenv(LUMENS_SCIENDO_HANDOFF = %s, LUMENS_LAUNCH_BROWSER = 'FALSE', LUMENS_MODULE_SCRIPT = 'call12.R', R_LIBS = %s)", deparse(handoff_json), deparse(r_libs_env)),
+      if (nzchar(landing_url_env)) sprintf("Sys.setenv(LUMENS_LANDING_URL = %s)", deparse(landing_url_env)) else "# no landing url",
+      "source('helper.R')",
+      "run_lumens_module('11_sciendo-simulate/rscript/', port = target_port)"
+    )
+    writeLines(launcher_lines, launcher_script)
+
+    if (.Platform$OS.type == "windows") {
+      launcher_out <- file.path(handoff_dir, "launch_simulate.out.log")
+      launcher_err <- file.path(handoff_dir, "launch_simulate.err.log")
+      ps1_script <- file.path(handoff_dir, "launch_simulate.ps1")
+      cmd_line <- sprintf(
+        "cmd /c \"\"%s\" \"%s\" > \"%s\" 2> \"%s\"\"",
+        gsub("/", "\\\\", rscript_bin),
+        gsub("/", "\\\\", launcher_script),
+        gsub("/", "\\\\", launcher_out),
+        gsub("/", "\\\\", launcher_err)
+      )
+      ps_lines <- c(
+        "$si = New-CimInstance -ClassName Win32_ProcessStartup -Namespace root/cimv2 -ClientOnly -Property @{ ShowWindow = [uint16]0 }",
+        sprintf(
+          "Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '%s'; CurrentDirectory = '%s'; ProcessStartupInformation = $si } | Out-Null",
+          gsub("'", "''", cmd_line),
+          gsub("'", "''", gsub("/", "\\\\", lumens_dir))
+        )
+      )
+      writeLines(ps_lines, ps1_script)
+      system2("powershell", args = c("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", shQuote(ps1_script)), wait = TRUE)
+    } else {
+              file.create(launcher_log)
+              system2(
+                rscript_bin,
+                args = shQuote(launcher_script),
+                stdout = launcher_log,
+                stderr = launcher_log,
+                stdin = "/dev/null",
+                wait = FALSE
+              )
+            }
+
+    showNotification(tr("launching_simulate_title", lang), type = "message", duration = NULL, id = "running_message")
+
+    target_url <- sprintf("http://127.0.0.1:%d/", target_port)
+    same_port <- identical(target_port, current_port)
+
+    shinyjs::runjs(sprintf("
+      (function() {
+        window.__lumensAllowLeave = true;
+        if (window.Shiny) {
+          try { Shiny.setInputValue('__lumens_explicit_close', Date.now()); } catch (e) {}
+        }
+        var style = document.createElement('style');
+        style.textContent =
+          '#shiny-disconnected-overlay, .shiny-disconnected-overlay { display: none !important; opacity: 0 !important; }' +
+          '#shiny-notification-running_message { position: fixed !important; top: 0 !important; left: 0 !important; right: 0 !important; bottom: 0 !important; width: 100vw !important; height: 100vh !important; margin: 0 !important; padding: 0 !important; border: none !important; opacity: 1 !important; background: rgba(0, 0, 0, 0.45) !important; backdrop-filter: blur(6px) !important; -webkit-backdrop-filter: blur(6px) !important; display: flex !important; justify-content: center !important; align-items: center !important; z-index: 1000000 !important; pointer-events: all !important; animation: lumens-fadeIn 0.2s ease-out; }' +
+          '#shiny-notification-running_message .shiny-notification-close { display: none !important; }' +
+          '#shiny-notification-running_message .shiny-notification-content { background: #ffffff !important; background-color: #ffffff !important; opacity: 1 !important; border: 1px solid #e2e8f0 !important; border-radius: 12px !important; padding: 32px 40px !important; box-shadow: 0 10px 25px rgba(0, 0, 0, 0.2), 0 4px 6px rgba(0, 0, 0, 0.05) !important; display: flex !important; flex-direction: column !important; align-items: center !important; justify-content: center !important; text-align: center !important; color: #1e293b !important; font-family: -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif !important; font-size: 18px !important; font-weight: 600 !important; letter-spacing: 0.2px !important; min-width: 280px !important; max-width: 90vw !important; animation: lumens-popIn 0.2s ease-out; }' +
+          '#shiny-notification-running_message .shiny-notification-content::before { content: \"\"; display: block; width: 44px; height: 44px; margin-bottom: 16px; border: 4px solid #e2e8f0; border-top-color: #096456; border-radius: 50%%; animation: lumens-spin 0.85s linear infinite; }' +
+          '#shiny-notification-running_message .shiny-notification-content::after { content: \"Please wait while initializing...\"; display: block; margin-top: 6px; font-size: 13px; font-weight: 400; color: #64748b; letter-spacing: 0.1px; }' +
+          '@keyframes lumens-spin { 0%% { transform: rotate(0deg); } 100%% { transform: rotate(360deg); } }' +
+          '@keyframes lumens-fadeIn { from { opacity: 0; } to { opacity: 1; } }' +
+          '@keyframes lumens-popIn { from { opacity: 0; transform: scale(0.96); } to { opacity: 1; transform: scale(1); } }';
+        document.head.appendChild(style);
+
+        var targetUrl = %s;
+        var samePort = %s;
+        var sawDown = !samePort;
+        var attempts = 0;
+        function pollSimulate() {
+          attempts++;
+          fetch(targetUrl, { method: 'GET', mode: 'no-cors', cache: 'no-store' }).then(function(res) {
+            if (res && (res.ok || res.type === 'opaque') && sawDown) {
+              window.location.replace(targetUrl);
+            } else if (attempts < 200) {
+              setTimeout(pollSimulate, 300);
+            }
+          }).catch(function() {
+            sawDown = true;
+            if (attempts < 200) {
+              setTimeout(pollSimulate, 300);
+            }
+          });
+        }
+        setTimeout(pollSimulate, samePort ? 500 : 800);
+      })();
+    ", jsonlite::toJSON(target_url, auto_unbox = TRUE), if (same_port) "true" else "false"))
+
+    shinyjs::delay(300, shiny::stopApp())
+  })
+
   observeEvent(input$returnButton, {
     lang <- current_lang()
     shinyalert(

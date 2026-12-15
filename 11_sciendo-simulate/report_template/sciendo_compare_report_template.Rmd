@@ -1,0 +1,155 @@
+---
+title: "`r if (identical(params$lang, 'en')) 'SCIENDO Simulate — Scenario Comparison Report' else 'SCIENDO Simulate — Laporan Perbandingan Skenario'`"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    theme: united
+    highlight: tango
+    self_contained: true
+params:
+  comp_data: NULL
+  validated: NULL
+  lang: "id"
+  start_time: ""
+  end_time: ""
+  session_log: NULL
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE)
+library(terra)
+library(tidyterra)
+library(ggplot2)
+library(leaflet)
+library(plotly)
+library(DT)
+library(dplyr)
+library(tidyr)
+library(kableExtra)
+library(htmltools)
+library(htmlwidgets)
+library(jsonlite)
+
+t_lbl <- get_compare_report_labels(params$lang)
+is_en <- t_lbl$is_en
+
+comp_data <- params$comp_data
+validated <- params$validated
+years <- comp_data$years
+scenarios <- comp_data$scenarios
+lc_lookup <- comp_data$lc_lookup
+land_df <- comp_data$landscape_df
+pu_df <- comp_data$pu_df
+```
+
+<details>
+<summary>`r t_lbl$log_summary`</summary>
+
+```{r comparison-log}
+log_df <- tibble::tribble(
+  ~Category, ~Details,
+  "Comparison Start", as.character(params$start_time),
+  "Comparison End", as.character(params$end_time),
+  "Scenarios Compared", paste(scenarios, collapse = ", "),
+  "Overlapping Years", paste(years, collapse = ", "),
+  "Pre-Flight Status", validated$message
+)
+if (!is.null(params$session_log)) {
+  log_df <- rbind(log_df, params$session_log)
+}
+log_df %>% kbl(caption = t_lbl$log_cap) %>% kable_paper("hover", full_width = FALSE)
+```
+
+</details>
+
+# `r t_lbl$h_summary`
+
+`r if (is_en) sprintf("This report compares **%d** SCIENDO Simulate scenarios (%s) across **%d** overlapping projection years (%s).", length(scenarios), paste(scenarios, collapse = ", "), length(years), paste(years, collapse = ", ")) else sprintf("Laporan ini membandingkan **%d** skenario SCIENDO Simulate (%s) pada **%d** tahun proyeksi yang beririsan (%s).", length(scenarios), paste(scenarios, collapse = ", "), length(years), paste(years, collapse = ", "))`
+
+# `r t_lbl$h_desc`
+
+`r if (is_en) "SCIENDO Simulate projects spatially explicit land use/cover transitions per planning unit. This comparison report evaluates multiple simulation output folders side-by-side across synchronized maps, per-class area trajectories, landscape composition bars, and landscape/planning-unit tables." else "SCIENDO Simulate memproyeksikan perubahan tutupan/penggunaan lahan secara spasial per unit perencanaan. Laporan perbandingan ini mengevaluasi beberapa folder hasil simulasi secara berdampingan melalui peta tersinkronisasi, grafik tren per kelas, komposisi lanskap, serta tabel luas lanskap dan unit perencanaan."`
+
+# `r t_lbl$h_input` {.tabset}
+
+## `r t_lbl$h_init_map`
+
+```{r input-lulc, echo=FALSE, message=FALSE, warning=FALSE}
+if (!is.null(validated$lc_t1_path) && file.exists(validated$lc_t1_path)) {
+  lc_t1_cat <- terra::rast(validated$lc_t1_path) %>%
+    add_legend_to_categorical_raster(lookup_table = lc_lookup)
+  plot_categorical_raster(lc_t1_cat)
+} else {
+  cat(t_lbl$no_t1)
+}
+```
+
+## `r t_lbl$h_pu_map`
+
+```{r input-pu, echo=FALSE, message=FALSE, warning=FALSE}
+if (!is.null(validated$zone_path) && file.exists(validated$zone_path)) {
+  zone_rast <- terra::rast(validated$zone_path)
+  zone_tbl <- validated$zone_lookup_table
+  if (is.null(zone_tbl) || ncol(zone_tbl) < 2L) {
+    u_z <- sort(unique(terra::values(zone_rast, na.rm = TRUE)))
+    zone_tbl <- data.frame(ID = as.numeric(u_z), PU = paste("PU", u_z), stringsAsFactors = FALSE)
+  } else {
+    zone_tbl <- zone_tbl[, 1:2, drop = FALSE]
+    names(zone_tbl) <- c("ID", "PU")
+    zone_tbl$ID <- suppressWarnings(as.numeric(as.character(zone_tbl$ID)))
+    zone_tbl$PU <- as.character(zone_tbl$PU)
+    zone_tbl <- zone_tbl[!is.na(zone_tbl$ID), , drop = FALSE]
+  }
+  zone_cat <- add_legend_to_categorical_raster(zone_rast, lookup_table = zone_tbl)
+  plot_categorical_raster(zone_cat)
+} else {
+  cat(t_lbl$no_pu)
+}
+```
+
+## `r t_lbl$h_lookup`
+
+```{r input-lookup}
+DT::datatable(lc_lookup, rownames = FALSE, options = list(order = list(), dom = "t", pageLength = 15))
+```
+
+## `r t_lbl$h_scenarios`
+
+```{r input-scenarios}
+scen_tbl <- data.frame(
+  Scenario = vapply(validated$scenarios, `[[`, character(1), "label"),
+  Folder   = vapply(validated$scenarios, `[[`, character(1), "dir"),
+  stringsAsFactors = FALSE
+)
+DT::datatable(scen_tbl, rownames = FALSE, options = list(dom = "t", pageLength = 10))
+```
+
+# `r t_lbl$h_results`
+
+## `r t_lbl$h_maps`
+
+```{r synced-maps}
+build_compare_maps_widget(comp_data, legend_title = t_lbl$legend_title)
+```
+
+## `r t_lbl$h_graphs`
+
+`r if (is_en) "This section compares projected class area trajectories and landscape composition across scenarios; use the controls below to select, merge, or exclude classes." else "Bagian ini membandingkan proyeksi tren luas per kelas dan komposisi lanskap antar skenario; gunakan kontrol di bawah untuk memilih, menggabungkan, atau mengecualikan kelas."`
+
+```{r comparison-charts-tabs}
+build_compare_charts_widget(comp_data, lang = params$lang)
+```
+
+## `r t_lbl$h_land_tbl`
+
+```{r table-landscape}
+build_compare_dt_with_year_filter(land_df, "land-table-wrap", "land-yr-filter", scenarios, years, t_lbl, page_len = 12)
+```
+
+## `r t_lbl$h_pu_tbl`
+
+```{r table-pu}
+build_compare_pu_tables_widget(pu_df, scenarios, years, t_lbl)
+```

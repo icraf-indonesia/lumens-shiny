@@ -44,11 +44,15 @@ jscode <- local({
     "    window.__lumensUnloading = false;\n",
     "    window.addEventListener('beforeunload', function(e) {\n",
     "      if (window.__lumensAllowLeave) return;\n",
+    "      if (/RStudio|QtWebEngine/i.test(navigator.userAgent)) return;\n",
     "      e.preventDefault();\n",
     "      e.returnValue = '';\n",
     "    });\n",
     "    window.addEventListener('pagehide', function() {\n",
     "      window.__lumensUnloading = true;\n",
+    "      if (window.Shiny && Shiny.shinyapp && Shiny.shinyapp.$socket) {\n",
+    "        try { Shiny.shinyapp.$socket.close(); } catch (e) {}\n",
+    "      }\n",
     "    });\n",
     "    window.setInterval(function() {\n",
     "      if (window.__lumensAllowLeave || window.__lumensUnloading) return;\n",
@@ -146,6 +150,46 @@ assign("stopApp", stopApp, envir = globalenv())
 
 run_lumens_module <- function(app_dir, port = 875L) {
   launch_browser <- tolower(Sys.getenv("LUMENS_LAUNCH_BROWSER", unset = "true")) != "false"
+  from_launcher <- identical(Sys.getenv("LUMENS_LOG_FROM_LAUNCHER", unset = ""), "TRUE")
+
+  log_file <- Sys.getenv("LUMENS_LOG_FILE", unset = "")
+  if (!nzchar(log_file)) log_file <- normalizePath("shinyapp.log", mustWork = FALSE)
+  if (!from_launcher) {
+    writeLines(
+      sprintf("===== [LUMENS] %s started at %s =====", app_dir, format(Sys.time(), "%Y-%m-%d %H:%M:%S")),
+      log_file
+    )
+  }
+
+  log_con <- file(log_file, open = "at")
+  .lumens_state$log_con <- log_con
+  .lumens_state$log_flush_active <- TRUE
+  sink(log_con, split = !from_launcher)
+  sink(log_con, type = "message")
+
+  flush_tick <- function() {
+    if (!isTRUE(.lumens_state$log_flush_active) || is.null(.lumens_state$log_con)) return(invisible(NULL))
+    tryCatch(flush(.lumens_state$log_con), error = function(e) NULL)
+    later::later(flush_tick, delay = 0.5)
+  }
+  later::later(flush_tick, delay = 0.5)
+
+  on.exit({
+    .lumens_state$log_flush_active <- FALSE
+    .lumens_state$log_con <- NULL
+    if (sink.number(type = "message") > 0L) tryCatch(sink(type = "message"), error = function(e) NULL)
+    if (sink.number() > 0L) tryCatch(sink(), error = function(e) NULL)
+    tryCatch(flush(log_con), error = function(e) NULL)
+    tryCatch(close(log_con), error = function(e) NULL)
+    if (!from_launcher) {
+      tryCatch(
+        cat(sprintf("===== [LUMENS] %s exited at %s =====\n", app_dir, format(Sys.time(), "%Y-%m-%d %H:%M:%S")),
+            file = log_file, append = TRUE, sep = ""),
+        error = function(e) NULL
+      )
+    }
+  }, add = TRUE)
+
   app_obj <- shiny::shinyAppDir(app_dir)
   orig_server_source <- app_obj$serverFuncSource
   app_obj$serverFuncSource <- function() {

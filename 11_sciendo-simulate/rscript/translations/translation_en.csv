@@ -141,3 +141,36 @@ help_temp_folder_title,Temporary Folder (Optional)
 help_temp_folder_body,"<p>Selects where DINAMICA EGO stores temporary files during execution.</p><ul><li><b>Default:</b> Uses DINAMICA EGO's built-in temporary folder setting.</li><li><b>Output Folder:</b> Creates a temporary <code>TEMP_SCIENDO</code> subfolder inside your Output Folder.</li><li><b>Local Drive (e.g., D:/TEMP_SCIENDO):</b> Creates a temporary folder on the selected local drive.</li></ul><p>Temporary files created by SCIENDO are automatically removed once finished.</p>"
 err_ego_temp_read_log,"Error: DINAMICA EGO could not open a temporary file (EGOTmp_*.ers) in read mode. To resolve this: (1) Open Advanced Settings -> Choose Temporary Folder (Optional) and select a non-C: local drive (e.g., D:/TEMP_SCIENDO) or a non-OneDrive Output Folder; or (2) change Choose Memory Allocation to Prefer Memory or Aggressive."
 err_ego_temp_read_notif,"DINAMICA EGO temporary file read error (EGOTmp_*.ers). In Advanced Settings, switch Choose Temporary Folder to a non-C: drive (e.g., D:/TEMP_SCIENDO) or non-OneDrive Output Folder, or set Memory Allocation to Prefer Memory / Aggressive."
+
+notif_prefilled_title,Inputs Pre-filled from SCIENDO Train
+notif_prefilled_body,"Please review the input files in the left panel. You may change any file or folder to match your simulation."
+prefill_badge_prefix,Pre-filled from Train:
+lbl_sim_years_prefix,Simulated years:
+lbl_sim_years_hint,Upload Raster Cube (.xml) to preview simulated years.
+tab_compare,Compare Scenarios
+lbl_scenario_label,Scenario Name (Optional)
+ph_scenario_label,Defaults to output folder name
+cmp_title,Compare Simulated Scenarios
+cmp_subtitle,You can compare up to 4 scenarios in one report.
+cmp_add_btn,+ Add Scenario
+cmp_remove_btn,- Remove
+cmp_out_dir,Select Scenario Comparison Output Folder
+cmp_gen_btn,Generate Comparison Report
+cmp_open_btn,Open Comparison Report
+cmp_err_out_dir,Please select a Scenario Comparison Output Folder.
+cmp_msg_success,Comparison report generated successfully!
+cmp_baseline_sub,Upload Initial Land Cover and Planning Unit maps if not already provided on the left panel.
+cmp_scen_lbl_prefix,Scenario Name
+cmp_scen_dir_prefix,SCIENDO Simulate Output Folder Scenario
+ph_cmp_folder,Enter folder path or click Browse...
+lbl_cmp_pu_lookup,Planning Unit Lookup Table
+ph_cmp_pu_lookup,Upload table (.csv/.xlsx)
+cmp_inputs_toggle,Scenario Inputs & Settings
+cmp_preview_btn,Show Comparison
+cmp_export_btn,Generate Report
+cmp_export_lbl,Output Folder:
+cmp_subtab_maps,1. Maps
+cmp_subtab_charts,2. Graphs
+cmp_subtab_land_tbl,3. Landscape Table
+cmp_subtab_pu_tbl,4. Planning Unit Tables
+cmp_preview_loading,Building live comparison...

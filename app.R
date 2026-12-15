@@ -1,10 +1,13 @@
 library(shiny)
 
 MODULE_PORT <- 875L
+LOG_FILE_NAME <- "shinyapp.log"
 
 launch_state <- new.env(parent = emptyenv())
 launch_state$pending <- NULL
-launch_state$lines_read <- 0L
+launch_state$active <- NULL
+launch_state$bytes_read <- 0
+launch_state$tail_running <- FALSE
 
 is_port_open <- function(port = MODULE_PORT, host = "127.0.0.1") {
   con <- tryCatch(
@@ -76,6 +79,56 @@ LUMENS_MODULES <- list(
   lasemButton           = list(script = "call13.R", name = "LaSEM")
 )
 
+flush_launch_log <- function(log_file) {
+  if (is.null(log_file) || !file.exists(log_file)) return(invisible(NULL))
+  fsize <- file.info(log_file)$size
+  if (is.na(fsize) || fsize <= launch_state$bytes_read) return(invisible(NULL))
+  con <- tryCatch(file(log_file, open = "rb"), error = function(e) NULL)
+  if (is.null(con)) return(invisible(NULL))
+  on.exit(close(con), add = TRUE)
+  if (launch_state$bytes_read > 0) seek(con, where = launch_state$bytes_read, origin = "start")
+  raw_bytes <- readBin(con, what = "raw", n = as.integer(fsize - launch_state$bytes_read))
+  nl_idx <- which(raw_bytes == as.raw(0x0a))
+  if (length(nl_idx) == 0L) return(invisible(NULL))
+  last_nl <- nl_idx[length(nl_idx)]
+  txt <- rawToChar(raw_bytes[seq_len(last_nl)])
+  Encoding(txt) <- "UTF-8"
+  cat(gsub("\r", "", txt, fixed = TRUE), sep = "")
+  utils::flush.console()
+  launch_state$bytes_read <- launch_state$bytes_read + last_nl
+}
+
+append_log_footer <- function(log_file, module_name, r_script, reason = "exited") {
+  if (is.null(log_file) || !file.exists(log_file)) return(invisible(NULL))
+  footer <- sprintf(
+    "===== [LUMENS] %s (%s) %s at %s =====",
+    module_name, r_script, reason, format(Sys.time(), "%Y-%m-%d %H:%M:%S")
+  )
+  tryCatch(cat(footer, "\n", file = log_file, append = TRUE, sep = ""), error = function(e) NULL)
+}
+
+start_active_log_tail <- function() {
+  if (isTRUE(launch_state$tail_running)) return(invisible(NULL))
+  launch_state$tail_running <- TRUE
+  tick <- function() {
+    active <- launch_state$active
+    if (is.null(active)) {
+      launch_state$tail_running <- FALSE
+      return(invisible(NULL))
+    }
+    flush_launch_log(active$log_file)
+    if (!is_port_open(MODULE_PORT)) {
+      append_log_footer(active$log_file, active$module_name, active$r_script, reason = "exited")
+      flush_launch_log(active$log_file)
+      launch_state$active <- NULL
+      launch_state$tail_running <- FALSE
+    } else {
+      later::later(tick, delay = 0.4)
+    }
+  }
+  later::later(tick, delay = 0.4)
+}
+
 server <- function(input, output, session) {
   session$allowReconnect("force")
   is_polling <- reactiveVal(!is.null(launch_state$pending))
@@ -94,8 +147,17 @@ server <- function(input, output, session) {
       showNotification("Another module is already starting or running.", type = "warning", duration = 4)
       return(invisible(NULL))
     }
+    launch_state$active <- NULL
 
     showNotification(paste0("Running ", module_name, "..."), type = "message", duration = NULL, id = "running_message")
+
+    log_file <- normalizePath(LOG_FILE_NAME, mustWork = FALSE)
+    header <- sprintf(
+      "===== [LUMENS] %s (%s) started at %s =====",
+      module_name, r_script, format(Sys.time(), "%Y-%m-%d %H:%M:%S")
+    )
+    writeLines(header, log_file)
+    launch_state$bytes_read <- file.info(log_file)$size
 
     landing_url <- get_landing_url(session)
     if (nzchar(landing_url)) {
@@ -104,42 +166,35 @@ server <- function(input, output, session) {
     Sys.setenv(
       LUMENS_LAUNCH_BROWSER = "FALSE",
       LUMENS_MODULE_SCRIPT = r_script,
+      LUMENS_LOG_FILE = log_file,
+      LUMENS_LOG_FROM_LAUNCHER = "TRUE",
       R_LIBS = paste(.libPaths(), collapse = .Platform$path.sep)
     )
-    on.exit(Sys.unsetenv(c("LUMENS_LANDING_URL", "LUMENS_LAUNCH_BROWSER", "LUMENS_MODULE_SCRIPT", "R_LIBS")), add = TRUE)
+    on.exit(
+      Sys.unsetenv(c("LUMENS_LANDING_URL", "LUMENS_LAUNCH_BROWSER", "LUMENS_MODULE_SCRIPT", "LUMENS_LOG_FILE", "LUMENS_LOG_FROM_LAUNCHER", "R_LIBS")),
+      add = TRUE
+    )
 
     rscript_bin <- file.path(R.home("bin"), if (.Platform$OS.type == "windows") "Rscript.exe" else "Rscript")
     null_dev <- if (.Platform$OS.type == "windows") "NUL" else "/dev/null"
-    log_file <- tempfile(fileext = ".log")
-    file.create(log_file)
-    launch_state$lines_read <- 0L
 
     message(sprintf("[LUMENS] Launching %s (%s)...", module_name, r_script))
     system2(
       rscript_bin,
       args = shQuote(r_script),
-      stdout = log_file,
-      stderr = log_file,
+      stdout = "",
+      stderr = "",
       stdin = null_dev,
       wait = FALSE
     )
 
     launch_state$pending <- list(
       module_name = module_name,
+      r_script = r_script,
       started_at = Sys.time(),
       log_file = log_file
     )
     is_polling(TRUE)
-  }
-
-  flush_launch_log <- function(log_file) {
-    if (is.null(log_file) || !file.exists(log_file)) return(invisible(NULL))
-    lines <- tryCatch(suppressWarnings(readLines(log_file, warn = FALSE)), error = function(e) character(0))
-    n <- length(lines)
-    if (n > launch_state$lines_read) {
-      cat(paste(lines[(launch_state$lines_read + 1L):n], collapse = "\n"), "\n", sep = "")
-      launch_state$lines_read <- n
-    }
   }
 
   observe({
@@ -154,12 +209,16 @@ server <- function(input, output, session) {
     flush_launch_log(launch$log_file)
 
     if (is_port_open(MODULE_PORT)) {
+      launch_state$active <- launch
       launch_state$pending <- NULL
       is_polling(FALSE)
       removeNotification("running_message")
       message(sprintf("[LUMENS] %s ready on port %d.", launch$module_name, MODULE_PORT))
+      start_active_log_tail()
       session$sendCustomMessage("lumens_navigate", get_module_url(session, MODULE_PORT))
     } else if (as.numeric(difftime(Sys.time(), launch$started_at, units = "secs")) > 90) {
+      append_log_footer(launch$log_file, launch$module_name, launch$r_script, reason = "timed out")
+      flush_launch_log(launch$log_file)
       launch_state$pending <- NULL
       is_polling(FALSE)
       removeNotification("running_message")

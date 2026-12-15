@@ -55,10 +55,19 @@ conflict_prefer("select", "dplyr")
 <summary>Klik disini untuk membuka log analisis</summary>
 
 ```{r analysis-log, echo=FALSE}
+duration_str <- tryCatch({
+  secs <- as.numeric(difftime(as.POSIXct(params$end_time), as.POSIXct(params$start_time), units = "secs"))
+  s <- round(secs)
+  hrs <- s %/% 3600; mins <- (s %% 3600) %/% 60; rem <- s %% 60
+  if (hrs > 0) sprintf("%dh %dm %ds", hrs, mins, rem) else if (mins > 0) sprintf("%dm %ds", mins, rem) else sprintf("%ds", rem)
+}, error = function(e) "N/A")
+
 analysis_log <- tribble(
   ~Category,                       ~Details,
   "Analysis Start",                params$start_time,
   "Analysis End",                  params$end_time,
+  "Durasi Proses",                 duration_str,
+  "Nama Skenario",                 if (!is.null(params$inputs$scenario_label) && nzchar(params$inputs$scenario_label)) params$inputs$scenario_label else basename(params$inputs$output_dir),
   "Input Data and Parameters",     "",
   "1. Landcover map initial",      params$inputs$lc_t1_path,
   "2. Planning unit",              params$inputs$zone_path,
@@ -81,6 +90,8 @@ analysis_log %>% kbl(caption = "Analysis Log", escape = FALSE) %>%
 
 # Ringkasan
 
+**Skenario:** `r if (!is.null(params$inputs$scenario_label) && nzchar(params$inputs$scenario_label)) params$inputs$scenario_label else basename(params$inputs$output_dir)`
+
 Hasil simulasi proyeksi perubahan tutupan/penggunaan lahan didasarkan pada masukan iterasi `r params$inputs$rep` dan disimpan sebagai peta raster (GeoTIFF).
 
 # Deskripsi singkat modul
@@ -102,6 +113,7 @@ df_lc <- if (lc_lookup_ext %in% c("xlsx", "xls")) {
 } else {
   read.csv(lc_lookup_path)
 }
+df_lc <- df_lc[order(suppressWarnings(as.numeric(as.character(df_lc[, 1])))), , drop = FALSE]
 
 names(df_lc)[1:2] <- c("ID", "Landcover")
 lc_display_lookup <- df_lc
@@ -206,21 +218,34 @@ openxlsx2::write_xlsx(
 )
 ```
 
-### Grafik Luas Tutupan/Penggunaan Lahan Terproyeksi
-```{r Stacked Area Chart, echo=FALSE, message=FALSE, warning=FALSE}
-plot_data <- lc_freq_table_export
-plot_data$Landcover <- lc_display_lookup$Landcover[match(plot_data$ID, lc_display_lookup$ID)]
-plot_interactive_stacked_area(plot_data, cat_table = lc_display_lookup)
+```{r Landscape Charts Tabs, echo=FALSE, message=FALSE, warning=FALSE}
+plot_default_landscape_tabs(
+  lc_freq_table_export,
+  cat_table = df_lc,
+  traj_title = "Tren Luas Tutupan/Penggunaan Lahan Terproyeksi",
+  comp_title = "Gambaran Komposisi Lanskap",
+  tab_traj_label = "Grafik Tren Luas Tutupan/Penggunaan Lahan Terproyeksi",
+  tab_comp_label = "Gambaran Komposisi Lanskap",
+  all_label = "Semua Kelas",
+  x_year_label = "Tahun",
+  y_area_label = "Luas (ha)",
+  exclude_label = "Kecualikan kelas:",
+  merge_label = "Gabungkan kelas:",
+  merge_prefix = "Gabungan",
+  narration_text = "Bagian ini menyajikan proyeksi perubahan luas dan komposisi tutupan/penggunaan lahan pada tingkat lanskap; gunakan kontrol di bawah untuk mengecualikan atau menggabungkan kelas sesuai kebutuhan analisis."
+)
 ```
 
 ### Tabel Proyeksi Luas Tutupan/Penggunaan Lahan
 ```{r Projected LULCC Table, echo=FALSE, message=FALSE, warning=FALSE}
+lc_freq_table_sorted <- lc_freq_table[order(match(lc_freq_table$Landcover, df_lc[, 2])), , drop = FALSE]
 DT::datatable(
-  lc_freq_table_export,
+  lc_freq_table_sorted, 
   rownames = FALSE,
   extensions = c('Buttons', 'Responsive'),
   caption = "Tabel Proyeksi Luas Tutupan/Penggunaan Lahan",
   options = list(
+    order = list(),
     dom = 'Blfrtip',
     buttons = list(
       list(extend = "copy", className = "btn btn-light btn-sm"),
@@ -229,7 +254,8 @@ DT::datatable(
       )
   )
   ) %>%
-  DT::formatRound(columns = proj_cols, digits = 1)
+# render_dt_table(lc_freq_table, caption = "Tabel Proyeksi Luas Tutupan/Penggunaan Lahan") %>%
+  DT::formatRound(columns = which(sapply(lc_freq_table_sorted, is.numeric)), digits = 1)
 ```
 
 ## Tabel Proyeksi Perubahan Tutupan/Penggunaan Lahan pada Tingkat Unit Perencanaan {.tabset}
@@ -250,7 +276,8 @@ src <- lapply(seq_len(nrow(zone_df)), function(i) {
     "```{r zone_{{i}}_table, echo=FALSE}",
     "lc_proj_table <- all_freq_pu_list[[paste0('PU_', '{{label}}')]]",
     "if (!is.null(lc_proj_table) && nrow(lc_proj_table) > 0) {",
-    "  year_columns <- setdiff(names(lc_proj_table), c('ID', 'Landcover'))",
+    "  lc_proj_table <- lc_proj_table[order(match(lc_proj_table[[1]], df_lc[, 2])), , drop = FALSE]",
+    "  year_columns <- colnames(lc_proj_table)[-1]",
     "  ",
     "  if (length(year_columns) > 0) {",
     "    years_text <- paste('for years', paste(year_columns, collapse = ', '))",
@@ -267,6 +294,7 @@ src <- lapply(seq_len(nrow(zone_df)), function(i) {
     "    ),", 
     "    rownames = FALSE,",
     "    options = list(",
+    "      order = list(),",
     "      dom = 'Blfrtip',",
     "      pageLength = nrow(lc_proj_table),",
     "      autoWidth = FALSE,",

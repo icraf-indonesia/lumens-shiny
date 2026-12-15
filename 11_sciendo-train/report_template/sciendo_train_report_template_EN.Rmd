@@ -14,6 +14,7 @@ params:
   inputs: NA
   rc_path: NA
   woe_report_path: NA
+  tpm_path: NA
   rc_egoml_path: NA
   woe_egoml_path: NA
   woe_list: NA
@@ -206,7 +207,11 @@ if (!is.null(collinearity$zero_variance_vars) && length(collinearity$zero_varian
 }
 
 if (!is.null(collinearity$vif_table) && nrow(collinearity$vif_table) > 0) {
-  DT::datatable(collinearity$vif_table)
+  vif_display <- format_vif_table(
+    collinearity$vif_table,
+    status_labels = c(safe = "Safe (< 5)", moderate = "Moderate (5-10)", high = "High (> 10)")
+  )
+  DT::datatable(vif_display, rownames = FALSE)
 } else {
   cat("_Insufficient data to compute VIF table._\n")
 }
@@ -240,13 +245,20 @@ if (!is.null(collinearity$correlation_matrix)) {
 }
 ```
 
-## Weight of Evidence Report
+## Transition Probability Matrix & Weight of Evidence (WoE)
 
 ```{r setup_result, echo=FALSE, message=FALSE, warning=FALSE}
-# Calculate weighted means for each PU
+# Calculate weighted means and transition matrices for each PU
 weighted_means_list <- list()
+tpm_data_list <- list()
 woe <- params$woe_list
 pu_keys <- grep("^pu\\d{3}$", names(woe), value = TRUE)
+
+tpm_dir <- if (!is.null(params$tpm_path) && !is.na(params$tpm_path) && nzchar(params$tpm_path)) {
+  params$tpm_path
+} else {
+  file.path(params$inputs$output_dir, "baseline_tpm")
+}
 
 for (key in pu_keys) {
   woe_data <- woe[[key]]$report
@@ -267,14 +279,20 @@ for (key in pu_keys) {
       )
     weighted_means_list[[key]] <- weighted_means
   }
+
+  pu_id <- suppressWarnings(as.numeric(sub("^pu", "", key)))
+  if (!is.na(pu_id) && dir.exists(tpm_dir)) {
+    tpm_file <- file.path(tpm_dir, sprintf("single_step%06d.csv", pu_id))
+    tpm_data_list[[key]] <- prepare_pu_tpm_data(tpm_file, df_lc)
+  }
 }
 ```
 
 ```{r create expandable woe sections, echo=FALSE, results='asis'}
 pu_name_mapping <- as.list(setNames(as.character(df_pu$PU), paste0("pu", sprintf("%03d", as.numeric(df_pu$ID_PU)))))
-valid_pu_keys <- base::intersect(names(weighted_means_list), names(pu_name_mapping))
+valid_pu_keys <- base::intersect(names(pu_name_mapping), base::union(names(weighted_means_list), names(tpm_data_list)))
 
-# create expandable sections 
+# create expandable sections with equal tabs for Transition Matrix and Weight of Evidence
 src <- lapply(valid_pu_keys, function(pu_key) {
   descriptive_name <- pu_name_mapping[[pu_key]]
   if (is.null(descriptive_name) || is.na(descriptive_name) || descriptive_name == "") {
@@ -285,11 +303,48 @@ src <- lapply(valid_pu_keys, function(pu_key) {
     "<details style='margin-bottom: 20px; border: 1px solid #ddd; border-radius: 5px; padding: 10px;'>",
     "<summary style='font-weight: bold; font-size: 1.1em; cursor: pointer; padding: 10px; background-color: #f8f9fa; border-radius: 3px; margin: -10px -10px 15px -10px;'>{{descriptive_name}}</summary>",
     "",
+    "<ul class='nav nav-tabs' role='tablist' style='margin-bottom: 15px;'>",
+    "  <li class='active'><a href='#{{pu_key}}_tm' role='tab' data-toggle='tab'>Transition Matrix</a></li>",
+    "  <li><a href='#{{pu_key}}_woe' role='tab' data-toggle='tab'>Weight of Evidence</a></li>",
+    "</ul>",
+    "",
+    "<div class='tab-content'>",
+    "<div class='tab-pane active' id='{{pu_key}}_tm'>",
+    "",
+    "```{r {{pu_key}}_tpm_heatmap, echo=FALSE, message=FALSE, warning=FALSE, fig.width=8, fig.height=6, fig.align='center'}",
+    "tpm_res <- tpm_data_list[['{{pu_key}}']]",
+    "if (!is.null(tpm_res) && nrow(tpm_res$long_df) > 0) {",
+    "  plot_pu_tpm_heatmap(",
+    "    tpm_res$long_df,",
+    "    title = 'Transition Probability Matrix',",
+    "    x_lab = 'To Land Cover',",
+    "    y_lab = 'From Land Cover',",
+    "    fill_lab = 'Rate'",
+    "  )",
+    "}",
+    "```",
+    "",
+    "```{r {{pu_key}}_tpm_top10, echo=FALSE, message=FALSE, warning=FALSE, fig.width=8, fig.height=4.5, fig.align='center'}",
+    "tpm_res <- tpm_data_list[['{{pu_key}}']]",
+    "if (!is.null(tpm_res) && nrow(tpm_res$top10_df) > 0) {",
+    "  plot_pu_tpm_top10(",
+    "    tpm_res$top10_df,",
+    "    title = 'Top 10 Transitions Probability',",
+    "    x_lab = 'Transition',",
+    "    y_lab = 'Transition Probability Rate'",
+    "  )",
+    "}",
+    "```",
+    "",
+    "</div>",
+    "<div class='tab-pane' id='{{pu_key}}_woe'>",
+    "",
     "```{r {{pu_key}}_table, echo=FALSE}",
     "current_table <- weighted_means_list[['{{pu_key}}']]",
-    "if (nrow(current_table) > 0) {",
+    "if (!is.null(current_table) && nrow(current_table) > 0) {",
     "  DT::datatable(",
     "    current_table,",
+    "    extensions = c('Buttons', 'Responsive'),",
     "    caption = htmltools::tags$caption(",
     "      style = 'caption-side: top; text-align: center; color:black; font-size:1.2em;',",
     "      'Significant Weighted Means'",
@@ -320,6 +375,9 @@ src <- lapply(valid_pu_keys, function(pu_key) {
     "}",
     "```",
     "",
+    "</div>",
+    "</div>",
+    "",
     "</details>",
     ""
   ), pu_key = pu_key, descriptive_name = descriptive_name)
@@ -328,6 +386,7 @@ src <- lapply(valid_pu_keys, function(pu_key) {
 if (length(unlist(src)) > 0) {
   res <- knitr::knit_child(text = unlist(src), quiet = TRUE)
   cat(res, sep = '\n')
+  cat("\n<script>\n$(document).on('shown.bs.tab', 'a[data-toggle=\"tab\"]', function () {\n  if ($.fn.dataTable) { $.fn.dataTable.tables({ visible: true, api: true }).columns.adjust(); }\n});\n$('details').on('toggle', function () {\n  if (this.open && $.fn.dataTable) { $.fn.dataTable.tables({ visible: true, api: true }).columns.adjust(); }\n});\n</script>\n")
 }
 ```
 ------------------------------------------------------------------------
