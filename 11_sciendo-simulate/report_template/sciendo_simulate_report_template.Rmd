@@ -94,8 +94,19 @@ Land use change simulation results are based on the `r params$inputs$rep` iterat
 ## Land-Use/Cover Map Initial
 
 ```{r Land-Use/Cover Map T1, echo=FALSE, message=FALSE, warning=FALSE}
-df_lc <- read.csv(params$inputs$lc_lookup_table_path)
-#=Load landuse for two time periods
+lc_lookup_path <- params$inputs$lc_lookup_table_path
+df_lc <- if (tolower(tools::file_ext(lc_lookup_path)) %in% c("xlsx", "xls")) {
+  as.data.frame(openxlsx::read.xlsx(lc_lookup_path))
+} else {
+  read.csv(lc_lookup_path)
+}
+names(df_lc)[1:2] <- c("ID", "Landcover")
+lc_display_lookup <- df_lc
+duplicate_labels <- duplicated(df_lc$Landcover) | duplicated(df_lc$Landcover, fromLast = TRUE)
+lc_display_lookup$Landcover[duplicate_labels] <- paste0(
+  df_lc$Landcover[duplicate_labels], " (ID ", df_lc$ID[duplicate_labels], ")"
+)
+# Load landuse for two time periods
 lc_t1 <- params$inputs$lc_t1_path %>% rast() %>%
   add_legend_to_categorical_raster(., lookup_table = df_lc)
 plot_categorical_raster(lc_t1)
@@ -115,7 +126,7 @@ plot_categorical_raster(zone)
 ## Land-Use/Cover Lookup Table
 
 ```{r lut, echo=FALSE, message=FALSE, warning=FALSE}
-datatable(df_lc)
+DT::datatable(df_lc, rownames = FALSE)
 
 # df_lc %>% kable() %>%
 #   kable_styling(bootstrap_options = c("striped", "hover"))
@@ -128,17 +139,6 @@ datatable(df_lc)
 ```{r lu projected maps, echo=FALSE, message=FALSE, warning=FALSE, out.width='100%'}
 list_luc <- params$inputs$output_dir %>%
   list.files(full.names = TRUE, pattern = '^landscape\\d+\\.tif$')
-
-lc_tbl_path <- params$inputs$lc_lookup_table_path
-lc_tbl_ext  <- tolower(tools::file_ext(lc_tbl_path))
-all_names   <- c('ID', 'Category', 'color_palette')
-
-lc_table <- if (lc_tbl_ext %in% c('xlsx', 'xls')) {
-  as.data.frame(openxlsx::read.xlsx(lc_tbl_path, startRow = 2, colNames = FALSE))
-} else {
-  as.data.frame(readr::read_csv(lc_tbl_path, skip = 1, col_names = FALSE, show_col_types = FALSE))
-}
-names(lc_table) <- all_names[seq_len(ncol(lc_table))]
 
 # Kumpulkan raster temporal: baseline T1 diikuti hasil proyeksi simulasi
 raster_list <- list()
@@ -166,7 +166,7 @@ if (length(list_luc) > 0) {
 if (length(raster_list) > 0) {
   plot_multitemporal_raster_leaflet(
     raster_list     = raster_list,
-    cat_table       = lc_table,
+    cat_table       = lc_display_lookup,
     height          = '700px',
     container_width = '100%',
     legend_title    = 'Land Cover Category'
@@ -197,13 +197,8 @@ lc_freq_table <- multiple_lc_freq_combined(
 )
 
 # Export csv
-ref_subset <- df_lc[, 1:2]
-colnames(ref_subset) <- c("ID", "Landcover")
-
-lc_freq_table_raw <- merge(ref_subset, lc_freq_table, by = "Landcover", all.y = TRUE)
-proj_cols <- setdiff(names(lc_freq_table), "Landcover")
-lc_freq_table_export <- lc_freq_table_raw[, c("ID", "Landcover", proj_cols)]
-lc_freq_table_export <- lc_freq_table_export[order(lc_freq_table_export$ID), ]
+lc_freq_table_export <- lc_freq_table
+proj_cols <- setdiff(names(lc_freq_table_export), c("ID", "Landcover"))
 
 write.table(lc_freq_table_export,
   paste0(params$inputs$output_dir, "/luc_projection.csv"),
@@ -215,13 +210,15 @@ write.table(lc_freq_table_export,
 
 ### Projected Land Use/Cover Area Chart
 ```{r Stacked Area Chart, echo=FALSE, message=FALSE, warning=FALSE}
-plot_interactive_stacked_area(lc_freq_table_export, cat_table = df_lc)
+plot_data <- lc_freq_table_export
+plot_data$Landcover <- lc_display_lookup$Landcover[match(plot_data$ID, lc_display_lookup$ID)]
+plot_interactive_stacked_area(plot_data, cat_table = lc_display_lookup)
 ```
 
 ### Projected Land Use/Cover Area Lookup Table
 ```{r Projected LULCC Table, echo=FALSE, message=FALSE, warning=FALSE}
-DT::datatable(lc_freq_table) %>%
-  DT::formatRound(columns = which(sapply(lc_freq_table, is.numeric)), digits = 1)
+DT::datatable(lc_freq_table_export, rownames = FALSE) %>%
+  DT::formatRound(columns = proj_cols, digits = 1)
 ```
 
 ## Land Use/Cover Change Lookup Table at the Planning Unit Level {.tabset}
@@ -242,7 +239,7 @@ src <- lapply(seq_len(nrow(zone_df)), function(i) {
     "```{r zone_{{i}}_table, echo=FALSE}",
     "lc_proj_table <- all_freq_pu_list[[paste0('PU_', '{{label}}')]]",
     "if (!is.null(lc_proj_table) && nrow(lc_proj_table) > 0) {",
-    "  year_columns <- colnames(lc_proj_table)[-1]",
+    "  year_columns <- setdiff(names(lc_proj_table), c('ID', 'Landcover'))",
     "  ",
     "  if (length(year_columns) > 0) {",
     "    years_text <- paste('for years', paste(year_columns, collapse = ', '))",
@@ -265,7 +262,7 @@ src <- lapply(seq_len(nrow(zone_df)), function(i) {
     "      columnDefs = list(list(width = '100%', targets = '_all'))",
     "    )",
     "  ) %>%",
-    "  DT::formatRound(columns = which(sapply(lc_proj_table, is.numeric)), digits = 1)",
+    "  DT::formatRound(columns = year_columns, digits = 1)",
     "} else {",
     "  cat('<div style=\"text-align: center; margin: 20px; color: #666;\">No data available for this zone.</div>')",
     "}",
