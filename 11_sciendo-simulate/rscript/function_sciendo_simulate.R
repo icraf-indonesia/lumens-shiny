@@ -2552,6 +2552,13 @@ add_legend_to_categorical_raster <- function(raster_file, lookup_table, year = N
 #' @export
 multiple_lc_freq_combined <- function(lc_dir, df_lc, PU = "NO", zone = NULL,
                                       split = "NO", initial_raster = NULL, initial_year = NULL) {
+  class_ids <- suppressWarnings(as.numeric(as.character(df_lc[[1]])))
+  class_labels <- as.character(df_lc[[2]])
+  if (any(!is.finite(class_ids)) || any(class_ids != trunc(class_ids)) ||
+      anyDuplicated(class_ids) || anyNA(class_labels) || any(!nzchar(trimws(class_labels)))) {
+    stop("Land-cover lookup must contain unique integer IDs and non-empty class names.")
+  }
+
   list_luc <- lc_dir %>%
     list.files(full.names = TRUE, pattern = "^landscape\\d{4}\\.tif$")
   
@@ -2586,7 +2593,7 @@ multiple_lc_freq_combined <- function(lc_dir, df_lc, PU = "NO", zone = NULL,
         r_init <- terra::resample(r_init, ref_raster, method = "near")
       }
       
-      r_init <- add_legend_to_categorical_raster(r_init, lookup_table = df_lc)
+      levels(r_init) <- NULL
       init_yr_str <- if (!is.null(initial_year) && !is.na(initial_year) && nzchar(as.character(initial_year))) {
         as.character(initial_year)
       } else {
@@ -2616,7 +2623,7 @@ multiple_lc_freq_combined <- function(lc_dir, df_lc, PU = "NO", zone = NULL,
       r <- terra::resample(r, ref_raster, method = "near")
     }
     
-    r <- add_legend_to_categorical_raster(r, lookup_table = df_lc)
+    levels(r) <- NULL
     yr_i <- stringr::str_extract(basename(list_luc[i]), "\\d{4}")
     names(r) <- paste0("landscape_", yr_i)
     rst_list[[length(rst_list) + 1]] <- r
@@ -2628,6 +2635,14 @@ multiple_lc_freq_combined <- function(lc_dir, df_lc, PU = "NO", zone = NULL,
   proj_year_cols <- proj_year_cols[order(as.numeric(proj_year_cols))]
   year_cols_ordered <- if (!is.null(init_yr_str)) c(init_yr_str, proj_year_cols) else proj_year_cols
   
+  class_counts <- lapply(rst_list, terra::freq)
+  observed_ids <- sort(unique(unlist(lapply(class_counts, function(counts) counts$value))))
+  missing_ids <- setdiff(observed_ids, class_ids)
+  if (length(missing_ids)) {
+    stop("Land-cover IDs missing from lookup: ", paste(missing_ids, collapse = ", "))
+  }
+  hectares_per_cell <- calc_res_conv_factor_to_ha(rst_list[[1]])
+
   if (toupper(PU) == "YES") {
     if (is.null(zone)) stop("Zone parameter must be provided when PU = YES")
     
@@ -2662,7 +2677,8 @@ multiple_lc_freq_combined <- function(lc_dir, df_lc, PU = "NO", zone = NULL,
       
       freq_table <- terra::crosstab(c(raster_obj, zone))
       freq_df    <- as.data.frame(freq_table)
-      colnames(freq_df) <- c("landcover", "PU", "value")
+      colnames(freq_df) <- c("ID", "PU", "value")
+      freq_df$ID <- as.numeric(as.character(freq_df$ID))
       freq_df$year <- year
       
       year_data_list[[as.character(year)]] <- freq_df
@@ -2674,16 +2690,11 @@ multiple_lc_freq_combined <- function(lc_dir, df_lc, PU = "NO", zone = NULL,
                                      names_from   = year,
                                      values_from  = value,
                                      values_fill  = 0) %>%
-      dplyr::arrange(PU, landcover) %>%
-      dplyr::select(PU, landcover, dplyr::all_of(year_cols_ordered))
-    
-    spatRes <- tryCatch({
-      calc_res_conv_factor_to_ha(rst_list[[1]])
-    }, error = function(e) {
-      1
-    })
-    final_data <- dplyr::mutate(final_data, dplyr::across(c(3:ncol(final_data)), ~ (spatRes * .x)))
-    
+      dplyr::mutate(Landcover = class_labels[match(ID, class_ids)]) %>%
+      dplyr::arrange(PU, ID) %>%
+      dplyr::select(PU, ID, Landcover, dplyr::all_of(year_cols_ordered)) %>%
+      dplyr::mutate(dplyr::across(dplyr::all_of(year_cols_ordered), ~ .x * hectares_per_cell))
+
     if (toupper(split) == "YES") {
       pu_list <- final_data %>%
         dplyr::group_split(PU) %>%
@@ -2697,24 +2708,17 @@ multiple_lc_freq_combined <- function(lc_dir, df_lc, PU = "NO", zone = NULL,
     return(final_data)
   }
   
-  freq_data <- calc_lc_freq(raster_list = rst_list)
-  
-  if (ncol(freq_data) == length(years) + 1) {
-    colnames(freq_data) <- c("Landcover", years)
+  freq_tbl <- tibble::tibble(
+    ID = observed_ids,
+    Landcover = class_labels[match(observed_ids, class_ids)]
+  )
+  for (year in year_cols_ordered) {
+    counts <- class_counts[[match(year, years)]]
+    area <- numeric(length(observed_ids))
+    positions <- match(counts$value, observed_ids)
+    area[positions] <- counts$count * hectares_per_cell
+    freq_tbl[[year]] <- area
   }
-  
-  spatRes <- tryCatch({
-    calc_res_conv_factor_to_ha(rst_list[[1]])
-  }, error = function(e) {
-    1
-  })
-  
-  freq_tbl <- freq_data %>%
-    tibble::as_tibble() %>%
-    dplyr::select(Landcover, dplyr::all_of(year_cols_ordered)) %>%
-    dplyr::arrange(Landcover) %>%
-    dplyr::mutate(dplyr::across(-Landcover, ~ .x * spatRes))
-  
   freq_tbl
 }
 

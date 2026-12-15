@@ -164,14 +164,14 @@ find_report_template <- function(filename = "ta-regeco-projection.Rmd") {
 
 # ---- Indicator metadata ----
 indicator_meta <- list(
-  PDRB_Total_Juta          = list(label = "PDRB Total (Rp Juta)",                       col = "GDP"),
-  Serapan_TK_Orang         = list(label = "Serapan Tenaga Kerja (Orang)",               col = "LABOUR"),
-  Pendapatan_TK_Juta       = list(label = "Pendapatan Tenaga Kerja (Rp Juta)",          col = "INCOME"),
-  Surplus_Usaha_Bruto_Juta = list(label = "Surplus Usaha Bruto (Rp Juta)",              col = "SURPLUS"),
-  Output_Total_Juta        = list(label = "Output Total (Rp Juta)",                     col = "OUTPUT"),
+  PDRB_Total_Juta          = list(label = "NTB Total (satuan input)",                       col = "GDP"),
+  Serapan_TK_Orang         = list(label = "Kebutuhan Tenaga Kerja (Orang)",               col = "LABOUR"),
+  Pendapatan_TK_Juta       = list(label = "Kompensasi Tenaga Kerja (satuan input)",          col = "INCOME"),
+  Surplus_Usaha_Bruto_Juta = list(label = "Surplus Usaha Bruto (satuan input)",              col = "SURPLUS"),
+  Output_Total_Juta        = list(label = "Output Total (satuan input)",                     col = "OUTPUT"),
   # ---- per-kapita ----
-  PDRB_per_Kapita_Juta     = list(label = "PDRB per Kapita (Rp Juta/Orang)",            col = "GDP_PER_CAPITA"),
-  Pendapatan_per_Kapita_Juta = list(label = "Pendapatan TK per Kapita (Rp Juta/Orang)", col = "INCOME_PER_CAPITA")
+  PDRB_per_Kapita_Juta     = list(label = "NTB per Kapita (satuan input/Orang)",            col = "GDP_PER_CAPITA"),
+  Pendapatan_per_Kapita_Juta = list(label = "Kompensasi TK per Penduduk (satuan input/Orang)", col = "INCOME_PER_CAPITA")
 )
 
 indicator_choices <- setNames(
@@ -529,6 +529,7 @@ ui <- fluidPage(
         tabPanel(
           "Scenario Summary",
           br(),
+          uiOutput("stale_results_banner"),
           div(tags$b("Nama skenario: "), textOutput("scenario_name_text", inline = TRUE)),
           h5("Komponen skenario", style = "margin-top: 14px;"),
           tableOutput("scenario_summary"),
@@ -593,40 +594,55 @@ server <- function(input, output, session) {
   observeEvent(input$a2_lpc_file,    { a2_file(input$a2_lpc_file) })
   observeEvent(input$a3_io_changes_file, { a3_file(input$a3_io_changes_file) })
   
+  # Effective scenario helpers: nonaktifkan A1/A2/A3 jika has_scenario != "Ya"
+  scenario_enabled <- reactive({
+    identical(input$has_scenario, "Ya")
+  })
+  eff_a1 <- reactive({ if (scenario_enabled()) a1_file() else NULL })
+  eff_a2 <- reactive({ if (scenario_enabled()) a2_file() else NULL })
+  eff_a3 <- reactive({ if (scenario_enabled()) a3_file() else NULL })
+  
+  # Run-signature ringan untuk mendeteksi hasil usang (stale results)
+  file_sig <- function(f) {
+    if (is.null(f)) return("")
+    paste(f$name %||% "", f$size %||% "", f$datapath %||% "", sep = "|")
+  }
+  current_run_signature <- reactive({
+    list(
+      load_rds      = isTRUE(input$load_rds),
+      baseline_file = if (isTRUE(input$load_rds)) file_sig(input$descriptive_rds_file) else file_sig(input$io_output_file),
+      bau_file      = file_sig(input$projection_area_file),
+      pop_file      = file_sig(input$population_file),
+      has_scenario  = input$has_scenario %||% "Tidak",
+      scenario_name = if (scenario_enabled()) trimws(input$scenario_name %||% "") else "",
+      a1_file       = file_sig(eff_a1()),
+      a2_file       = file_sig(eff_a2()),
+      a3_file       = file_sig(eff_a3()),
+      initial_year  = initial_year_val(),
+      end_year      = end_year_val(),
+      time_step     = time_step_val()
+    )
+  })
+  last_run_signature <- reactiveVal(NULL)
+  
   # Handler tombol Reset A1
   observeEvent(input$reset_a1, {
     a1_file(NULL)
-    # Reset UI fileInput dengan JavaScript
-    shinyjs::runjs("
-      var input = document.getElementById('a1_land_file');
-      if (input) { input.value = ''; }
-      var label = input && input.parentElement.querySelector('.form-control');
-      if (label) { label.textContent = 'luc_projection.xlsx'; }
-    ")
+    shinyjs::reset("a1_land_file")
     showNotification("Asumsi 1: Perubahan Lahan dihapus.", type = "warning", duration = 3)
   })
   
   # Handler tombol Reset A2
   observeEvent(input$reset_a2, {
     a2_file(NULL)
-    shinyjs::runjs("
-      var input = document.getElementById('a2_lpc_file');
-      if (input) { input.value = ''; }
-      var label = input && input.parentElement.querySelector('.form-control');
-      if (label) { label.textContent = 'produktivitas_lpc.xlsx'; }
-    ")
+    shinyjs::reset("a2_lpc_file")
     showNotification("Asumsi 2: Peningkatan Produktivitas dihapus.", type = "warning", duration = 3)
   })
   
   # Handler tombol Reset A3
   observeEvent(input$reset_a3, {
     a3_file(NULL)
-    shinyjs::runjs("
-      var input = document.getElementById('a3_io_changes_file');
-      if (input) { input.value = ''; }
-      var label = input && input.parentElement.querySelector('.form-control');
-      if (label) { label.textContent = 'perubahan_io.xlsx'; }
-    ")
+    shinyjs::reset("a3_io_changes_file")
     showNotification("Asumsi 3: Hilirisasi dihapus.", type = "warning", duration = 3)
   })
   
@@ -769,6 +785,9 @@ server <- function(input, output, session) {
   })
   
   scen_label <- reactive({
+    if (!scenario_enabled()) {
+      return("BAU")
+    }
     nm <- trimws(input$scenario_name %||% "")
     
     # Jika tidak ada asumsi A1/A2/A3 aktif → paksa BAU
@@ -781,19 +800,48 @@ server <- function(input, output, session) {
     nm
   })
   
+  output$stale_results_banner <- renderUI({
+    last_sig <- last_run_signature()
+    if (is.null(last_sig)) return(NULL)
+    if (identical(last_sig, current_run_signature())) return(NULL)
+    div(
+      class = "alert alert-warning",
+      style = "margin-bottom: 12px; padding: 10px 14px; border-left: 4px solid #f0ad4e;",
+      tags$b("Perhatian: "),
+      "Data masukan atau nama skenario telah berubah. Klik Run Analysis untuk memperbarui hasil."
+    )
+  })
+  
   output$scenario_name_text <- renderText({
-    nm <- trimws(input$scenario_name)
+    res <- tryCatch(hasil_proyeksi(), error = function(e) NULL)
+    if (!is.null(res) && !is.null(res$scen_label)) {
+      return(res$scen_label)
+    }
+    if (!scenario_enabled()) return("BAU")
+    nm <- trimws(input$scenario_name %||% "")
     if (nzchar(nm)) nm else "belum diisi"
   })
   
   n_assumptions <- reactive({
     sum(
-      !is.null(a1_file()),
-      !is.null(a2_file()),
-      !is.null(a3_file())
+      !is.null(eff_a1()),
+      !is.null(eff_a2()),
+      !is.null(eff_a3())
     )
   })
   
+  input_money <- reactive({
+    file <- if (isTRUE(input$load_rds)) input$descriptive_rds_file else input$io_output_file
+    req(file)
+    projection_money(file$datapath)
+  })
+  observeEvent(input_money(), {
+    unit <- input_money()$unit_label
+    choices <- indicator_choices
+    names(choices) <- gsub("satuan input", unit, names(choices), fixed = TRUE)
+    updateSelectInput(session, "chart_indicator", choices = choices, selected = input$chart_indicator)
+  })
+
   # ---- Baseline: sektor & LPC dari data deskriptif ----
   baseline_sectors <- reactive({
     gdp <- tryCatch(
@@ -1095,14 +1143,17 @@ server <- function(input, output, session) {
       
       param_df <- data.frame(
         Param = c("Skenario", "Asumsi Lahan", "Asumsi Non-Lahan", "Satuan LPC", "Jumlah Sektor Valid"),
-        Val   = c(scen_nm, "Proyeksi Tutupan Lahan BAU (Business-As-Usual)", "Growth Rate Historis Baseline", "Juta Rupiah / Hektar (Rp Juta/Ha)", as.character(n_sec)),
+        Val   = c(scen_nm, "Proyeksi Tutupan Lahan BAU (Business-As-Usual)", "Growth Rate Historis Baseline", paste0(input_money()$unit_label, "/ha"), as.character(n_sec)),
         stringsAsFactors = FALSE
       )
       openxlsx::writeData(wb, "Skenario_LPC", param_df, startCol = 1, startRow = 6, colNames = FALSE)
       openxlsx::addStyle(wb, "Skenario_LPC", bold_style, rows = 6:10, cols = 1, gridExpand = TRUE)
       
+      openxlsx::addWorksheet(wb, "Monetary_Unit")
+      openxlsx::writeData(wb, "Monetary_Unit", data.frame(currency = input_money()$currency,
+        currency_multiplier = input_money()$currency_multiplier))
       # Header Tabel Utama (Baris 12)
-      headers <- c("NO", "NAMA SEKTOR EKONOMI", "KATEGORI SEKTOR", "LPC BASELINE (Rp Juta/Ha)", "TARGET GROWTH (%)", "LPC SKENARIO 2 (Rp Juta/Ha)", "KETERANGAN / INTERVENSI KEBIJAKAN", "CROP TYPE")
+      headers <- c("NO", "NAMA SEKTOR EKONOMI", "KATEGORI SEKTOR", "LPC_BASELINE", "TARGET GROWTH (%)", "LPC_S2", "KETERANGAN / INTERVENSI KEBIJAKAN", "CROP TYPE")
       openxlsx::writeData(wb, "Skenario_LPC", as.data.frame(t(headers)), startCol = 1, startRow = 12, colNames = FALSE)
       openxlsx::addStyle(wb, "Skenario_LPC", tbl_hdr_style, rows = 12, cols = 1:8, gridExpand = TRUE)
       openxlsx::setRowHeights(wb, "Skenario_LPC", rows = 12, heights = 28)
@@ -1118,9 +1169,9 @@ server <- function(input, output, session) {
           NO = 1:length(sector_names),
           `NAMA SEKTOR ECONOMIC` = sector_names,
           `KATEGORI SEKTOR` = ifelse(!is.na(sec$LPC_Baseline) & sec$LPC_Baseline > 0, "Constrained (Lahan)", "Unconstrained (Non-Lahan)"),
-          `LPC BASELINE (Rp Juta/Ha)` = ifelse(is.na(sec$LPC_Baseline), 0, sec$LPC_Baseline),
+          `LPC_BASELINE` = ifelse(is.na(sec$LPC_Baseline), 0, sec$LPC_Baseline),
           `TARGET GROWTH (%)` = 0,
-          `LPC SKENARIO 2 (Rp Juta/Ha)` = NA_real_,
+          `LPC_S2` = NA_real_,
           `KETERANGAN / INTERVENSI KEBIJAKAN` = "",
           `CROP TYPE` = ifelse(!is.na(sec$LPC_Baseline) & sec$LPC_Baseline > 0, "Annual/Perennial", "None"),
           check.names = FALSE,
@@ -1158,7 +1209,7 @@ server <- function(input, output, session) {
         c(3, "1. Maksud & Tujuan Template", TRUE),
         c(4, "Template ini dirancang untuk memfasilitasi penginputan data produktivitas lahan (LPC / Land Productivity Coefficient) pada Skenario 2 (Skenario Intensifikasi / Inovasi Teknologi Pertanian).", FALSE),
         c(6, "2. Definisi Koefisien LPC", TRUE),
-        c(7, "LPC diukur dalam satuan Juta Rupiah per Hektar (Rp Juta/Ha). Nilai ini mencerminkan total Rupiah output ekonomi yang dihasilkan oleh 1 Hektar tutupan lahan sektoral.", FALSE),
+        c(7, paste0("LPC menunjukkan nilai output bruto per hektare dalam ", input_money()$unit_label, "/ha. Kolom F memuat LPC_S2."), FALSE),
         c(9, "3. Cara Pengisian Data", TRUE),
         c(10, "Terdapat 2 cara untuk mengedit skenario ini:", FALSE),
         c(12, "a. Melalui Growth Factor (%)", TRUE),
@@ -1421,7 +1472,7 @@ server <- function(input, output, session) {
                           startCol = 1, startRow = 2)
       openxlsx::addStyle(wb, sheet3, sub_style, rows = 2, cols = 1)
       
-      sec_headers <- c("NO SEKTOR", "NAMA SEKTOR OFFICIAL", "KATEGORI SEKTOR", "LPC BASELINE (Rp Juta/Ha)")
+      sec_headers <- c("NO SEKTOR", "NAMA SEKTOR OFFICIAL", "KATEGORI SEKTOR", paste0("LPC_BASELINE (", input_money()$unit_label, "/ha)"))
       openxlsx::writeData(wb, sheet3,
                           as.data.frame(t(sec_headers)),
                           startCol = 1, startRow = 4, colNames = FALSE)
@@ -1436,7 +1487,7 @@ server <- function(input, output, session) {
           !is.na(sec$LPC_Baseline) & sec$LPC_Baseline > 0,
           "Constrained (Lahan)", "Unconstrained (Non-Lahan)"
         ),
-        `LPC BASELINE (Rp Juta/Ha)` = ifelse(is.na(sec$LPC_Baseline), 0, sec$LPC_Baseline),
+        `LPC_BASELINE` = ifelse(is.na(sec$LPC_Baseline), 0, sec$LPC_Baseline),
         check.names = FALSE, stringsAsFactors = FALSE
       )
       openxlsx::writeData(wb, sheet3, df_sec,
@@ -1543,6 +1594,9 @@ server <- function(input, output, session) {
       projection_area_file_bau = area_file
     )
     
+    if (baseline$profile$scale_assumed) {
+      showNotification("Faktor pengali tidak tercatat. Asumsi format lama: 1.000.000.", type = "warning")
+    }
     # --- Validasi field wajib ---
     required <- c(
       "gdp_baseline", "intermediate_consumption", "P_default",
@@ -1582,11 +1636,11 @@ server <- function(input, output, session) {
     
     # --- Args Asumsi 1 ---
     args_a1 <- list()
-    if (!is.null(a1_file())) {
+    if (!is.null(eff_a1())) {
       sc_a1 <- load_scenario_inputs(
         list(
-          luc_projection    = a1_file()$datapath,
-          land_distribution = a1_file()$datapath
+          luc_projection    = eff_a1()$datapath,
+          land_distribution = eff_a1()$datapath
         ),
         P_default = baseline$P_default
       )
@@ -1596,9 +1650,9 @@ server <- function(input, output, session) {
     
     # --- Args Asumsi 2 ---
     args_a2 <- list()
-    if (!is.null(a2_file())) {
+    if (!is.null(eff_a2())) {
       sc_a2 <- load_scenario_inputs(
-        list(lpc = a2_file()$datapath),
+        list(lpc = eff_a2()$datapath), profile = baseline$profile,
         P_default = baseline$P_default
       )
       args_a2$lpc_scenario    <- sc_a2$lpc_scenario
@@ -1607,9 +1661,9 @@ server <- function(input, output, session) {
     
     # --- Args Asumsi 3 ---
     args_a3 <- list()
-    if (!is.null(a3_file())) {
+    if (!is.null(eff_a3())) {
       sc_a3 <- load_scenario_inputs(
-        list(io_changes = a3_file()$datapath),
+        list(io_changes = eff_a3()$datapath),
         P_default = baseline$P_default
       )
       args_a3$io_changes <- sc_a3$io_changes
@@ -1664,9 +1718,12 @@ server <- function(input, output, session) {
     
     if (is.null(hasil)) return(NULL)
     
+    last_run_signature(isolate(current_run_signature()))
+    
     list(
-      scenario  = hasil,
-      active    = attr(hasil, "active_assumptions"),
+      scenario   = hasil,
+      active     = attr(hasil, "active_assumptions"),
+      scen_label = isolate(scen_label()),
       baseline_meta = list(
         sector_names = attr(hasil, "sector_names"),
         years        = attr(hasil, "years")
@@ -1807,9 +1864,12 @@ server <- function(input, output, session) {
     
     if (is.null(hasil)) return(NULL)
     
+    last_run_signature(isolate(current_run_signature()))
+    
     list(
-      scenario  = hasil,
-      active    = attr(hasil, "active_assumptions"),
+      scenario   = hasil,
+      active     = attr(hasil, "active_assumptions"),
+      scen_label = isolate(scen_label()),
       baseline_meta = list(
         sector_names = attr(hasil, "sector_names"),
         years        = attr(hasil, "years")
@@ -1856,22 +1916,23 @@ server <- function(input, output, session) {
     req(!is.null(res_sc$scenario),  !is.null(res_bau$scenario))
     
     ind_col   <- indicator_meta[[input$chart_indicator]]$col
-    ind_label <- indicator_meta[[input$chart_indicator]]$label
+    ind_label <- sub("satuan input", baseline_data()$profile$unit_label, indicator_meta[[input$chart_indicator]]$label, fixed = TRUE)
     
     df_bau <- agg_by_year(res_bau$scenario, ind_col)
     df_sc  <- agg_by_year(res_sc$scenario,  ind_col)
     
     req(df_bau, df_sc)
     
+    run_label <- if (!is.null(res_sc$scen_label)) res_sc$scen_label else isolate(scen_label())
     df_bau <- df_bau |> dplyr::mutate(Seri = "BAU")
-    df_sc  <- df_sc  |> dplyr::mutate(Seri = scen_label())
+    df_sc  <- df_sc  |> dplyr::mutate(Seri = run_label)
     df_plot <- dplyr::bind_rows(df_bau, df_sc)
     
     if (identical(res_sc$active, "BAU")) {
       df_plot <- df_bau
       df_plot$Seri <- factor(df_plot$Seri, levels = "BAU")
     } else {
-      df_plot$Seri <- factor(df_plot$Seri, levels = c("BAU", scen_label()))
+      df_plot$Seri <- factor(df_plot$Seri, levels = c("BAU", run_label))
     }
     
     p <- ggplot(df_plot, aes(x = YEAR, y = Total, color = Seri, group = Seri)) +
@@ -1889,7 +1950,7 @@ server <- function(input, output, session) {
     
     if (!identical(res_sc$active, "BAU")) {
       p + scale_color_manual(
-        values = setNames(c("#7f8c8d", "#27ae60"), c("BAU", scen_label()))
+        values = setNames(c("#7f8c8d", "#27ae60"), c("BAU", run_label))
       )
     } else {
       p + scale_color_manual(values = c("BAU" = "#7f8c8d"))
@@ -1913,6 +1974,7 @@ server <- function(input, output, session) {
                     suffixes = c("_bau", "_sc"))
     merged$Selisih <- sprintf("%+.2f", (merged$Total_sc / merged$Total_bau - 1) * 100)
     
+    run_label <- if (!is.null(res_sc$scen_label)) res_sc$scen_label else isolate(scen_label())
     out <- data.frame(
       Tahun    = as.character(merged$YEAR),
       BAU      = formatC(round(merged$Total_bau), format = "f", digits = 0, big.mark = ","),
@@ -1920,7 +1982,7 @@ server <- function(input, output, session) {
       Selisih  = merged$Selisih,
       stringsAsFactors = FALSE
     )
-    names(out) <- c("Tahun", "BAU", scen_label(), "Selisih (%)")
+    names(out) <- c("Tahun", "BAU", run_label, "Selisih (%)")
     out
   })
   
@@ -2041,8 +2103,8 @@ server <- function(input, output, session) {
       problems <- c(problems, "Nama skenario belum diisi.")
     }
     
-    if (!is.null(a1_file()) && !("luc_projection" %in% a1_sheets())) {
-      problems <- c(problems, "File Asumsi 1 tidak punya sheet luc_projection.")
+    if (!is.null(eff_a1()) && length(a1_sheets()) == 0) {
+      problems <- c(problems, "File Asumsi 1 tidak dapat dibaca atau tidak memiliki sheet.")
     }
     
     d <- output_dir()
@@ -2103,17 +2165,18 @@ server <- function(input, output, session) {
       
       # --- Siapkan data untuk report ---
       indicator_labels <- list(
-        "GDP"     = "PDRB (Rp Juta)",
-        "LABOUR"  = "Serapan Tenaga Kerja (Orang)",
-        "INCOME"  = "Pendapatan Tenaga Kerja (Rp Juta)",
-        "SURPLUS" = "Surplus Usaha Bruto (Rp Juta)",
-        "OUTPUT"  = "Output Total (Rp Juta)"
+        "GDP"     = "NTB (satuan input)",
+        "LABOUR"  = "Kebutuhan Tenaga Kerja (Orang)",
+        "INCOME"  = "Kompensasi Tenaga Kerja (satuan input)",
+        "SURPLUS" = "Surplus Usaha Bruto (satuan input)",
+        "OUTPUT"  = "Output Total (satuan input)"
       )
       
       # --- Render HTML report ---
       incProgress(0.3, detail = "Rendering HTML report")
       
-      scenario_slug <- gsub("[^A-Za-z0-9_-]+", "_", trimws(input$scenario_name %||% ""))
+      run_scen_label <- if (!is.null(result$res$scen_label)) result$res$scen_label else "BAU"
+      scenario_slug <- gsub("[^A-Za-z0-9_-]+", "_", trimws(run_scen_label))
       scenario_slug <- gsub("^_+|_+$", "", scenario_slug)
       if (!nzchar(scenario_slug)) scenario_slug <- "BAU"
       
@@ -2139,9 +2202,9 @@ server <- function(input, output, session) {
       }
       
       file_bau_path <- if (!is.null(input$projection_area_file)) input$projection_area_file$datapath else NULL
-      file_a1_path  <- if (!is.null(a1_file())) a1_file()$datapath else NULL
-      file_a2_path  <- if (!is.null(a2_file())) a2_file()$datapath else NULL
-      file_a3_path  <- if (!is.null(a3_file())) a3_file()$datapath else NULL
+      file_a1_path  <- if (!is.null(eff_a1())) eff_a1()$datapath else NULL
+      file_a2_path  <- if (!is.null(eff_a2())) eff_a2()$datapath else NULL
+      file_a3_path  <- if (!is.null(eff_a3())) eff_a3()$datapath else NULL
       
       profile_info <- baseline_data()$profile
       
@@ -2150,18 +2213,14 @@ server <- function(input, output, session) {
         warning("[REPORT] profile NULL; menggunakan default.")
         profile_info <- list(
           area_name = "Wilayah Tidak Diketahui",
-          currency  = "Rp Juta"
+          currency  = "IDR"
         )
       }
       
-      unit_value <- if (!is.null(profile_info$currency) &&
-                        nzchar(as.character(profile_info$currency)) &&
-                        !is.na(profile_info$currency)) {
-        as.character(profile_info$currency)
-      } else {
-        "Rp Juta"
-      }
-      
+      if (is.null(profile_info$unit_label)) profile_info <- utils::modifyList(profile_info, projection_money(profile = profile_info))
+      unit_value <- profile_info$unit_label
+      indicator_labels <- lapply(indicator_labels, function(label) sub("satuan input", unit_value, label, fixed = TRUE))
+
       location_val <- if (!is.null(profile_info$area_name) &&
                           nzchar(as.character(profile_info$area_name)) &&
                           !is.na(profile_info$area_name)) {
@@ -2199,14 +2258,19 @@ server <- function(input, output, session) {
           params = list(
             start_time         = format(start_time, "%Y-%m-%d %H:%M:%S"),
             end_time           = format(Sys.time(), "%Y-%m-%d %H:%M:%S"),
-            scenario_name      = scen_label(),
+            scenario_name      = run_scen_label,
             assumption_active  = active,
             initial_year       = initial_year_val(),
             end_year           = end_year_val(),
             time_step          = time_step_val(),
             unit     = unit_value,
+            currency_multiplier = profile_info$currency_multiplier,
+            scale_assumed = profile_info$scale_assumed,
             location = location_val,
             years              = result$res$baseline_meta$years,
+            land_input = baseline_data()$baseline$projection_area_bau,
+            land_flags = setNames(baseline_data()$baseline$constrained,
+                                  baseline_data()$baseline$gdp_baseline$SECTOR),
             sector_names       = result$res$baseline_meta$sector_names,
             result_scenario    = as.data.frame(result$res$scenario),
             result_bau         = as.data.frame(hasil_bau()$scenario),
@@ -2226,9 +2290,9 @@ server <- function(input, output, session) {
               if (!is.null(input$io_output_file)) input$io_output_file$name else NULL
             },
             file_bau_name      = if (!is.null(input$projection_area_file)) input$projection_area_file$name else NULL,
-            file_a1_name       = if (!is.null(a1_file())) a1_file()$name else NULL,
-            file_a2_name       = if (!is.null(a2_file())) a2_file()$name else NULL,
-            file_a3_name       = if (!is.null(a3_file())) a3_file()$name else NULL
+            file_a1_name       = if (!is.null(eff_a1())) eff_a1()$name else NULL,
+            file_a2_name       = if (!is.null(eff_a2())) eff_a2()$name else NULL,
+            file_a3_name       = if (!is.null(eff_a3())) eff_a3()$name else NULL
           ),
           envir = new.env(parent = globalenv()),
           quiet = TRUE
@@ -2240,13 +2304,13 @@ server <- function(input, output, session) {
         Sys.sleep(1.5)
         
         # Notifikasi & Visual Alert HIJAU (BERHASIL)
-        successMsg <- paste0("Skenario: ", scen_label(), " | Asumsi: ", paste(active, collapse = " + "))
+        successMsg <- paste0("Skenario: ", run_scen_label, " | Asumsi: ", paste(active, collapse = " + "))
         status_type("message")
         status_msg(successMsg)
         
         status_text(paste0(
           "Proyeksi selesai.\n",
-          "Skenario   : ", scen_label(), "\n",
+          "Skenario   : ", run_scen_label, "\n",
           "Asumsi     : ", paste(active, collapse = " + "), "\n",
           "Periode    : ", paste(periods(), collapse = ", "), "\n",
           "Sektor     : ", length(result$res$baseline_meta$sector_names), "\n",
@@ -2283,7 +2347,10 @@ server <- function(input, output, session) {
   # ---- Download hasil proyeksi (.xlsx) ----
   output$download_results <- downloadHandler(
     filename = function() {
-      nm <- gsub("[^A-Za-z0-9_-]+", "_", trimws(input$scenario_name))
+      res <- tryCatch(hasil_proyeksi(), error = function(e) NULL)
+      raw_nm <- if (!is.null(res) && !is.null(res$scen_label)) res$scen_label else "Skenario"
+      nm <- gsub("[^A-Za-z0-9_-]+", "_", trimws(raw_nm))
+      nm <- gsub("^_+|_+$", "", nm)
       if (!nzchar(nm)) nm <- "Skenario"
       paste0("Hasil_Proyeksi_", nm, "_", format(Sys.Date(), "%Y%m%d"), ".xlsx")
     },
@@ -2305,10 +2372,10 @@ server <- function(input, output, session) {
           dplyr::group_by(YEAR) |>
           dplyr::summarise(
             Populasi            = dplyr::first(POPULATION),
-            PDRB_Total_Juta     = sum(GDP, na.rm = TRUE),
-            PDRB_per_Kapita     = dplyr::first(GDP_PER_CAPITA),
-            Income_Total_Juta   = sum(INCOME, na.rm = TRUE),
-            Income_per_Kapita   = dplyr::first(INCOME_PER_CAPITA),
+            NTB_Total           = sum(GDP),
+            NTB_per_Kapita      = dplyr::first(GDP_PER_CAPITA),
+            Kompensasi_Total    = sum(INCOME),
+            Kompensasi_per_Kapita = dplyr::first(INCOME_PER_CAPITA),
             .groups = "drop"
           )
         openxlsx::addWorksheet(wb, "Per_Kapita")
@@ -2330,7 +2397,7 @@ server <- function(input, output, session) {
       meta <- data.frame(
         Parameter = c("Nama Skenario", "Asumsi Aktif", "Tahun Awal", "Tahun Akhir",
                       "Interval", "Jumlah Sektor", "Tanggal Proses"),
-        Nilai = c(scen_label(),
+        Nilai = c(hasil_proyeksi()$scen_label %||% "BAU",
                   paste(hasil_proyeksi()$active, collapse = " + "),
                   initial_year_val(), end_year_val(), time_step_val(),
                   length(hasil_proyeksi()$baseline_meta$sector_names),
@@ -2339,6 +2406,27 @@ server <- function(input, output, session) {
       openxlsx::addWorksheet(wb, "Metadata")
       openxlsx::writeData(wb, "Metadata", meta)
       
+      unit <- baseline_data()$baseline$profile$unit_label
+      series <- list(BAU = hasil_bau()$scenario)
+      if (any(hasil_proyeksi()$active %in% c("A1", "A2", "A3")))
+        series$Intervensi <- hasil_proyeksi()$scenario
+      add_check <- function(sheet, data) {
+        openxlsx::addWorksheet(wb, sheet)
+        openxlsx::writeData(wb, sheet, data)
+        openxlsx::setColWidths(wb, sheet, cols = seq_along(data), widths = "auto")
+      }
+      add_check("Pasokan", dplyr::bind_rows(lapply(series, function(d) {
+        dplyr::transmute(d, Tahun = YEAR, Sektor = SECTOR, Satuan = unit, Output = OUTPUT,
+                         Kebutuhan_Antara = INTERMEDIATE_DEMAND, Permintaan_Akhir = FD,
+                         Kesenjangan = SUPPLY_GAP)
+      }), .id = "Proyeksi"))
+      add_check("Kebutuhan_TK", dplyr::bind_rows(lapply(series, labour_diagnostic), .id = "Proyeksi"))
+      add_check("Keterangan", data.frame(
+        Kolom = c("GDP", "INCOME", "SURPLUS", "LABOUR", "FD", "SUPPLY_GAP", "Rasio_Persen", "Satuan moneter"),
+        Arti = c("Nilai tambah bruto (NTB)", "Kompensasi tenaga kerja", "Surplus usaha bruto",
+                 "Kebutuhan tenaga kerja (orang)", "Output dikurangi kebutuhan antara domestik",
+                 "Kebutuhan antara yang melebihi output. Model tidak menambahkan impor.",
+                 "Kebutuhan tenaga kerja dibagi seluruh penduduk, dalam persen", unit)))
       openxlsx::saveWorkbook(wb, file, overwrite = TRUE)
     }
   )

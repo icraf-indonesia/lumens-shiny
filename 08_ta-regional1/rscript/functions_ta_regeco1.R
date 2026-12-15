@@ -139,6 +139,37 @@ read_input_file <- function(path, sheet = NULL, skip = 0, header = FALSE, as_mat
   return(data)
 }
 
+check_land_order <- function(actual, expected = actual, label) {
+  clean <- function(x) tolower(trimws(as.character(x)))
+  x <- clean(actual)
+  y <- clean(expected)
+  if (!length(x) || anyNA(c(x, y)) || any(!nzchar(c(x, y))) ||
+      anyDuplicated(x) || anyDuplicated(y)) {
+    stop(sprintf("Periksa %s. Setiap nama atau kode harus terisi dan unik.", label))
+  }
+  if (length(x) != length(y)) stop(sprintf("Jumlah entri %s berbeda. Periksa kedua tabel.", label))
+  i <- which(x != y)[1]
+  if (!is.na(i)) stop(sprintf(
+    "Periksa urutan %s pada posisi %d. Ditemukan '%s', seharusnya '%s'. Samakan urutan beserta datanya.",
+    label, i, actual[i], expected[i]))
+}
+
+# Mask only presentation copies. Projection still consumes the original numeric fields.
+land_report <- function(gdp, sector, active) {
+  land <- sector$Constrained == 1
+  area <- gdp$Land_Requirement
+  ok <- active & land & gdp$OUTPUT > 0 & area > 0
+  gdp$LPC[!ok] <- gdp$LRC[!ok] <- NA_real_
+  gdp$Status_Lahan <- dplyr::case_when(
+    !active & area > 0 ~ "Tidak tersedia. Periksa alokasi ke sektor tidak aktif",
+    !active ~ "Tidak tersedia. Sektor tidak aktif",
+    !land ~ "Tidak diterapkan. Sektor nonbasis lahan",
+    !ok ~ "Periksa luas alokasi dan output",
+    TRUE ~ "Dihitung"
+  )
+  gdp
+}
+
 read_landuse_metadata <- function(path) {
   row <- readxl::read_excel(path, range = "B2:G2", col_names = FALSE,
                             col_types = "text", .name_repair = "minimal")
@@ -153,6 +184,46 @@ read_landuse_metadata <- function(path) {
   )
 }
 
+# Legacy workbooks and RDS files used millions. Only an absent field
+# qualifies for this fallback, never a supplied but invalid value.
+monetary_profile <- function(profile, sheet = NULL) {
+  supplied <- "currency_multiplier" %in% names(profile)
+  value <- profile$currency_multiplier
+  if (!is.null(sheet)) {
+    labels <- tolower(trimws(as.character(sheet[[2]])))
+    idx <- which(labels == "faktor pengali nilai moneter")
+    if (length(idx) > 1L) stop("Faktor pengali nilai moneter tercantum lebih dari sekali.")
+    supplied <- length(idx) == 1L
+    if (supplied) value <- sheet$Deskripsi[idx]
+  }
+  if (!supplied) value <- 1e6
+  scale <- suppressWarnings(as.numeric(as.character(value)))
+  if (length(scale) != 1L || !is.finite(scale) || scale <= 0) {
+    stop("Isi Faktor Pengali Nilai Moneter dengan angka positif, misalnya 1, 1000, atau 1000000.")
+  }
+  profile$currency_multiplier <- scale
+  profile$scale_assumed <- !supplied || isTRUE(profile$scale_assumed)
+  profile
+}
+
+scale_warning <- "Faktor pengali tidak tercatat. LUMENS menggunakan 1.000.000 sesuai format lama. Periksa satuan sumber."
+
+monetary_unit <- function(currency, multiplier) {
+  name <- if (identical(currency, "IDR")) "rupiah" else currency
+  prefix <- switch(as.character(format(multiplier, scientific = FALSE, trim = TRUE)),
+    "1" = "", "1000" = "ribu", "1000000" = "juta", "1000000000" = "miliar",
+    "1000000000000" = "triliun", format(multiplier, scientific = FALSE, trim = TRUE))
+  trimws(paste(prefix, name))
+}
+
+format_money_amount <- function(x, multiplier) {
+  amount <- x * multiplier
+  i <- findInterval(abs(amount), c(1e3, 1e6, 1e9, 1e12)) + 1L
+  ifelse(is.na(x), "-", trimws(paste(
+    formatC(amount / 1000^(i - 1L), format = "f", digits = 2, big.mark = ",", decimal.mark = "."),
+    c("", "Ribu", "Juta", "Miliar", "Triliun")[i])))
+}
+
 landuse_year_warning <- function(io_year, landuse_year) {
   if (isTRUE(landuse_year != io_year)) {
     sprintf(
@@ -160,6 +231,7 @@ landuse_year_warning <- function(io_year, landuse_year) {
       landuse_year, io_year
     )
   }
+}
   
 #' Parse consolidated "Tabel IO" sheet into IC, FD, and AV blocks
 #'
@@ -1680,6 +1752,7 @@ compute_leontief <- function(intermediate_consumption_m, added_value_m) {
 #' @param intermediate_consumption_m Numeric matrix of intermediate consumption.
 #' @param added_value_m Numeric matrix of added value.
 #'
+#' @param final_demand_m Optional sector-by-component matrix to check zero sales.
 #' @return A list with elements: `A`, `Leontief`, `DFL`, `TFL`, `ITFL`,
 #'   `DBL`, `TBL`, `ITBL`, `DIF_TFL_DFL`, `DIF_TBL_DBL`, and
 #'   `inverse_total_input`.
@@ -1698,22 +1771,40 @@ compute_leontief <- function(intermediate_consumption_m, added_value_m) {
 #' }
 #'
 #' @export
-compute_linkage <- function(intermediate_consumption_m, added_value_m) {
+compute_linkage <- function(intermediate_consumption_m, added_value_m, final_demand_m = NULL) {
+  z <- intermediate_consumption_m
+  inputs <- get_added_value_components(z, added_value_m)$total_input
+  sales <- if (is.null(final_demand_m)) inputs else rowSums(z) + rowSums(final_demand_m)
+  if (any(!is.finite(c(inputs, sales))) || any(c(inputs, sales) < 0)) {
+    stop("Periksa nilai input dan output sektor yang hilang atau negatif.")
+  }
+  # Inspect individual flows because positive and negative entries can cancel.
+  active <- inputs > 0 & sales > 0
+  flows <- rowSums(abs(z)) + colSums(abs(z)) + colSums(abs(added_value_m))
+  if (!is.null(final_demand_m)) flows <- flows + rowSums(abs(final_demand_m))
+  invalid <- which(!active & flows > 0)
+  if (length(invalid)) {
+    stop("Input atau output nol dengan transaksi tercatat pada sektor ", paste(invalid, collapse = ", "))
+  }
+  if (!any(active)) stop("Tidak ada sektor aktif untuk menghitung indeks keterkaitan.")
   leontief_result <- compute_leontief(intermediate_consumption_m, added_value_m)
   
   A <- leontief_result$A
   Leontief <- leontief_result$Leontief
   inverse_total_input <- leontief_result$inverse_total_input
-  
-  dim_n <- ncol(A)
-  
+
   dfl_value <- rowSums(A)
   tfl_value <- rowSums(Leontief)
-  itfl_value <- (tfl_value * dim_n) / sum(tfl_value)
   dbl_value <- colSums(A)
   tbl_value <- colSums(Leontief)
-  itbl_value <- (tbl_value * dim_n) / sum(tbl_value)
-  
+
+  # The inverse has a unit diagonal even for empty sectors. Keep its shape
+  # for projection, but exclude those identity entries from both benchmarks.
+  dfl_value[!active] <- tfl_value[!active] <- NA_real_
+  dbl_value[!active] <- tbl_value[!active] <- NA_real_
+  itfl_value <- tfl_value / mean(tfl_value[active])
+  itbl_value <- tbl_value / mean(tbl_value[active])
+
   list(
     A = A,
     Leontief = Leontief,
@@ -1782,7 +1873,8 @@ create_linkages_table <- function(sector, linkage_result) {
 #'
 #' @export
 select_primary_sectors <- function(linkages_table) {
-  primary_sector <- subset(linkages_table, ITBL > 1 & ITFL > 1)
+  classified <- classify_quadrant(linkages_table)
+  primary_sector <- classified[classified$Quadrant == "Kuadran I", names(linkages_table), drop = FALSE]
   rownames(primary_sector) <- NULL
   primary_sector
 }
@@ -1798,20 +1890,15 @@ select_primary_sectors <- function(linkages_table) {
 #' @return A tibble with an additional `Quadrant` column.
 #'
 #' @details
-#' BPS quadrant scheme:
-#' \itemize{
-#'   \item Kuadran I   (ITBL > 1, ITFL > 1): industri unggulan
-#'   \item Kuadran II  (ITBL > 1, ITFL < 1): potensi unggul
-#'   \item Kuadran III (ITBL < 1, ITFL > 1): kurang diunggulkan
-#'   \item Kuadran IV  (ITBL < 1, ITFL < 1): tertinggal
-#' }
-#'
-#' @references
-#' BPS Aceh, *Publikasi Tabel I-O 2016*, "Pemetaan Industri Menurut Kuadran".
-#'
+#' Inactive sectors have no indices. Values at the mean lie on the boundary.
 #' @export
 classify_quadrant <- function(linkages_table) {
+  # BPS requires both indices strictly above one for a key sector.
+  # Treat floating-point noise around the mean as a boundary before rounding.
+  tol <- sqrt(.Machine$double.eps)
   linkages_table$Quadrant <- dplyr::case_when(
+    is.na(linkages_table$ITBL) | is.na(linkages_table$ITFL) ~ "Tidak aktif",
+    abs(linkages_table$ITBL - 1) <= tol | abs(linkages_table$ITFL - 1) <= tol ~ "Setara dengan rata-rata",
     linkages_table$ITBL > 1 & linkages_table$ITFL > 1 ~ "Kuadran I",
     linkages_table$ITBL > 1 & linkages_table$ITFL < 1 ~ "Kuadran II",
     linkages_table$ITBL < 1 & linkages_table$ITFL > 1 ~ "Kuadran III",
@@ -1900,6 +1987,27 @@ calculate_gdp <- function(added_value_m,
   GDP
 }
 
+validate_multiplier_inputs <- function(sector, labour, output, av, active) {
+  keys <- tolower(trimws(as.character(sector[[1]])))
+  if (anyNA(keys) || any(!nzchar(keys)) || anyDuplicated(keys)) {
+    stop("Nama sektor harus unik dan terisi. Periksa spasi dan huruf kapital.")
+  }
+  labour <- as.numeric(unlist(labour))
+  if (length(labour) != length(keys) || any(!is.finite(labour)) ||
+      any(labour < 0) || any(labour[!active] != 0)) {
+    stop("Periksa data tenaga kerja tiap sektor, termasuk sektor tanpa produksi.")
+  }
+  if (any(!is.finite(av)) || any(!is.finite(output)) || any(output[active] <= 0)) {
+    stop("Data input primer dan output sektor aktif harus lengkap.")
+  }
+}
+
+# Derive one illustrative shock in full currency units, independent of storage scale.
+report_shock <- function(output, multiplier) {
+  target <- stats::median(output[output > 0]) * multiplier / 1000
+  10^round(log10(target))
+}
+
 #' Output multiplier
 #'
 #' Output multiplier = column sums of Leontief inverse. Measures total output
@@ -1913,16 +2021,17 @@ calculate_gdp <- function(added_value_m,
 #' @return A list with elements: `table`, `top`, `plot`.
 #'
 #' @export
-calc_output_multiplier <- function(Leontief, sector, top_n = 20) {
+calc_output_multiplier <- function(Leontief, sector, top_n = 20, active = rep(TRUE, nrow(sector))) {
   sector_name <- sector[[1]]
   sector_category <- sector[[2]]
   Out.multiplier <- colSums(Leontief)
+  Out.multiplier[!active] <- NA_real_
   Out.multiplier <- tibble::tibble(
     SECTOR = sector_name,
     CATEGORY = sector_category,
     Out.multiplier = Out.multiplier
   )
-  order_Out.multiplier <- Out.multiplier[order(-Out.multiplier$Out.multiplier), ]
+  order_Out.multiplier <- Out.multiplier[order(-Out.multiplier$Out.multiplier, na.last = NA), ]
   OMPL_graph <- ggplot(order_Out.multiplier,
                        aes(x = SECTOR, y = Out.multiplier, fill = CATEGORY)) +
     geom_bar(stat = "identity", colour = "black") +
@@ -1949,7 +2058,7 @@ calc_output_multiplier <- function(Leontief, sector, top_n = 20) {
 #'   `multiplier_matrix`, `table`, `top`, `plot`.
 #'
 #' @export
-calc_income_multiplier <- function(Leontief, total_output, added_value, sector, top_n = 20) {
+calc_income_multiplier <- function(Leontief, total_output, added_value, sector, top_n = 20, active = rep(TRUE, nrow(sector))) {
   sector_name <- sector[[1]]
   sector_category <- sector[[2]]
   if (!"Kompensasi Tenaga Kerja" %in% rownames(added_value))
@@ -1960,14 +2069,16 @@ calc_income_multiplier <- function(Leontief, total_output, added_value, sector, 
   income_coeff <- ifelse(total_output == 0, 0, income_value / total_output)
   
   income_multiplier_matrix <- diag(income_coeff) %*% Leontief
-  income_multiplier <- colSums(income_multiplier_matrix, na.rm = TRUE)
+  income_multiplier <- colSums(income_multiplier_matrix)
   
+  if (any(!is.finite(income_multiplier))) stop("Koefisien pengganda tidak valid.")
+  income_multiplier[!active] <- NA_real_
   Inc.multiplier <- tibble::tibble(
     SECTOR = sector_name,
     CATEGORY = sector_category,
     Inc.multiplier = income_multiplier
   )
-  order_Inc.multiplier <- head(Inc.multiplier[order(-Inc.multiplier$Inc.multiplier), ], top_n)
+  order_Inc.multiplier <- head(Inc.multiplier[order(-Inc.multiplier$Inc.multiplier, na.last = NA), ], top_n)
   IMPL_graph <- ggplot(order_Inc.multiplier,
                        aes(x = reorder(SECTOR, Inc.multiplier),
                            y = Inc.multiplier, fill = CATEGORY)) +
@@ -2002,7 +2113,7 @@ calc_income_multiplier <- function(Leontief, total_output, added_value, sector, 
 #'   `multiplier_matrix`, `table`, `top`, `plot`.
 #'
 #' @export
-calc_labour_multiplier <- function(Leontief, labour, total_output, sector, top_n = 20) {
+calc_labour_multiplier <- function(Leontief, labour, total_output, sector, top_n = 20, active = rep(TRUE, nrow(sector))) {
   sector_name <- sector[[1]]
   sector_category <- sector[[2]]
   labour <- as.numeric(unlist(labour))
@@ -2010,14 +2121,16 @@ calc_labour_multiplier <- function(Leontief, labour, total_output, sector, top_n
   labour_coeff <- ifelse(total_output == 0, 0, labour / total_output)
   
   labour_multiplier_matrix <- diag(labour_coeff) %*% Leontief
-  labour_multiplier <- colSums(labour_multiplier_matrix, na.rm = TRUE)
+  labour_multiplier <- colSums(labour_multiplier_matrix)
   
+  if (any(!is.finite(labour_multiplier))) stop("Koefisien pengganda tidak valid.")
+  labour_multiplier[!active] <- NA_real_
   Lab.multiplier <- tibble::tibble(
     SECTOR = sector_name,
     CATEGORY = sector_category,
     Lab.multiplier = labour_multiplier
   )
-  order_Lab.multiplier <- head(Lab.multiplier[order(-Lab.multiplier$Lab.multiplier), ], top_n)
+  order_Lab.multiplier <- head(Lab.multiplier[order(-Lab.multiplier$Lab.multiplier, na.last = NA), ], top_n)
   LMPL_graph <- ggplot(order_Lab.multiplier,
                        aes(x = reorder(SECTOR, Lab.multiplier),
                            y = Lab.multiplier, fill = CATEGORY)) +
@@ -2067,7 +2180,7 @@ calc_sub_multiplier <- function(Leontief,
                                 added_value_m,
                                 intermediate_consumption_m,
                                 sector,
-                                top_n = 20) {
+                                top_n = 20, active = rep(TRUE, nrow(sector))) {
   
   sector_name <- sector[[1]]
   sector_category <- sector[[2]]
@@ -2080,15 +2193,17 @@ calc_sub_multiplier <- function(Leontief,
   sub_coeff <- ifelse(total_output == 0, 0, surplus / total_output)
   
   sub_multiplier_matrix <- diag(sub_coeff) %*% Leontief
-  sub_multiplier <- colSums(sub_multiplier_matrix, na.rm = TRUE)
+  sub_multiplier <- colSums(sub_multiplier_matrix)
   
+  if (any(!is.finite(sub_multiplier))) stop("Koefisien pengganda tidak valid.")
+  sub_multiplier[!active] <- NA_real_
   SUB.multiplier <- tibble::tibble(
     SECTOR = sector_name,
     CATEGORY = sector_category,
     SUB.multiplier = sub_multiplier
   )
   
-  top_SUB <- head(SUB.multiplier[order(-SUB.multiplier$SUB.multiplier), ], top_n)
+  top_SUB <- head(SUB.multiplier[order(-SUB.multiplier$SUB.multiplier, na.last = NA), ], top_n)
   SUB_graph <- ggplot(top_SUB,
                       aes(x = reorder(SECTOR, SUB.multiplier),
                           y = SUB.multiplier, fill = CATEGORY)) +
@@ -2126,7 +2241,6 @@ combine_multipliers <- function(OM, IM, LM, SUBM) {
     dplyr::left_join(IM$table[, c("SECTOR", "Inc.multiplier")], by = "SECTOR") |>
     dplyr::left_join(LM$table[, c("SECTOR", "Lab.multiplier")], by = "SECTOR") |>
     dplyr::left_join(SUBM$table[, c("SECTOR", "SUB.multiplier")], by = "SECTOR")
-  multiplier$Out.multiplier <- round(multiplier$Out.multiplier, 3)
   multiplier
 }
 
@@ -2390,10 +2504,11 @@ export_io_analysis <- function(sector,
       "",
       "DAFTAR SHEET:",
       "- Readme: Penjelasan mengenai file ini.",
-      "- Analisis Deskriptif: Tabel PDRB dan indikator per sektor.",
+      "- Analisis Deskriptif: NTB dan indikator per sektor. Lihat mata uang dan faktor pengali pada Profile Data.",
       "- Leontief_Matrix: Matriks Leontief inverse.",
-      "- Multiplier_*: Tabel pengganda (Output, Income, Labour, SUB).",
-      "- Linkage: Indeks keterkaitan antar sektor.",
+      "- Multiplier_*: koefisien per satuan input. Income mengukur kompensasi tenaga kerja. Labour dalam orang.",
+      sprintf("- Linkage: indeks relatif terhadap rata-rata %d dari %d sektor. Sektor tidak aktif dikecualikan.",
+              sum(!is.na(linkage_table$ITBL)), nrow(linkage_table)),
       "- Balance_Detail: Status keseimbangan Input-Output per sektor.",
       "- Sector: Data sektor ekonomi (Input).",
       "- Growth_Rate: Laju pertumbuhan (Input).",
@@ -2416,12 +2531,14 @@ export_io_analysis <- function(sector,
   if (!is.null(profile)) {
     # Ubah list profile menjadi data frame 2 kolom (Parameter & Keterangan)
     profile_df <- data.frame(
-      Parameter = c("Lokasi / Area", "Tahun IO", "Mata Uang", "Sumber IO"),
+      Parameter = c("Lokasi / Area", "Tahun IO", "Mata Uang", "Sumber IO", "Faktor Pengali Nilai Moneter", "Asal faktor"),
       Keterangan = c(
         as.character(profile$area_name),
         as.numeric(profile$year),
         as.character(profile$currency),
-        as.character(profile$io_source)
+        as.character(profile$io_source),
+        format(profile$currency_multiplier, scientific = FALSE),
+        if (profile$scale_assumed) scale_warning else "Profil data"
       ),
       stringsAsFactors = FALSE
     )
@@ -2439,7 +2556,9 @@ export_io_analysis <- function(sector,
   # -------------------------------------------------------------------------
   # Sheet "Analisis Deskriptif" (sebelumnya "GDP")
   openxlsx::addWorksheet(wb, "Analisis Deskriptif")
-  openxlsx::writeData(wb, sheet = "Analisis Deskriptif", x = gdp_baseline)
+  display_gdp <- land_report(gdp_baseline, sector, !is.na(linkage_result$ITBL))
+  openxlsx::writeData(wb, sheet = "Analisis Deskriptif", x = dplyr::rename(display_gdp, NTB = GDP, NTB_PROP = GDP_PROP))
+  openxlsx::setColWidths(wb, "Analisis Deskriptif", cols = ncol(display_gdp), widths = 56)
   
   openxlsx::addWorksheet(wb, "Leontief_Matrix")
   openxlsx::writeData(wb, sheet = "Leontief_Matrix",
@@ -2447,10 +2566,10 @@ export_io_analysis <- function(sector,
                       rowNames = FALSE, colNames = FALSE)
   
   openxlsx::addWorksheet(wb, "Multiplier_Output")
-  openxlsx::writeData(wb, sheet = "Multiplier_Output", x = OM$table)
+  openxlsx::writeData(wb, sheet = "Multiplier_Output", x = OM$table, keepNA = TRUE, na.string = "Tidak tersedia")
   
   openxlsx::addWorksheet(wb, "Multiplier_Income")
-  openxlsx::writeData(wb, sheet = "Multiplier_Income", x = IM$table)
+  openxlsx::writeData(wb, sheet = "Multiplier_Income", x = IM$table, keepNA = TRUE, na.string = "Tidak tersedia")
   
   labour_table <- LM$table |>
     dplyr::mutate(
@@ -2458,15 +2577,19 @@ export_io_analysis <- function(sector,
       Labour = as.numeric(unlist(labour))
     )
   openxlsx::addWorksheet(wb, "Multiplier_Labour")
-  openxlsx::writeData(wb, sheet = "Multiplier_Labour", x = labour_table)
+  openxlsx::writeData(wb, sheet = "Multiplier_Labour", x = labour_table, keepNA = TRUE, na.string = "Tidak tersedia")
   
   sub_table <- SUBM$table |>
     dplyr::mutate(Surplus = SUBM$surplus)
   openxlsx::addWorksheet(wb, "Multiplier_SUB")
-  openxlsx::writeData(wb, sheet = "Multiplier_SUB", x = sub_table)
+  openxlsx::writeData(wb, sheet = "Multiplier_SUB", x = sub_table, keepNA = TRUE, na.string = "Tidak tersedia")
   
   openxlsx::addWorksheet(wb, "Linkage")
-  openxlsx::writeData(wb, sheet = "Linkage", x = linkage_table)
+  linkage_export <- dplyr::select(linkage_table, ID, SECTOR, CATEGORY,
+    DBL, TBL, `IDP (ITBL)` = ITBL, DFL, TFL, `IDK (ITFL)` = ITFL, Quadrant)
+  openxlsx::writeData(wb, sheet = "Linkage", x = linkage_export,
+                      keepNA = TRUE, na.string = "Tidak tersedia")
+  openxlsx::setColWidths(wb, "Linkage", cols = 1:10, widths = "auto")
   
   if (!missing(balance_detail) && !is.null(balance_detail)) {
     openxlsx::addWorksheet(wb, "Balance_Detail")
@@ -2544,6 +2667,16 @@ export_io_analysis <- function(sector,
     }, error = function(e) {})
   }
   
+  # openxlsx 4.2.7 creates drawing relationships even on empty sheets.
+  # Leave real drawings and comment VML intact.
+  for (i in seq_along(wb$worksheets_rels)) {
+    rel <- wb$worksheets_rels[[i]]
+    if (!length(wb$drawings[[i]])) rel <- rel[!grepl('/drawing"', rel, fixed = TRUE)]
+    if (!length(wb$vml[[i]]) && !length(wb$comments[[i]])) {
+      rel <- rel[!grepl('/vmlDrawing"', rel, fixed = TRUE)]
+    }
+    wb$worksheets_rels[[i]] <- rel
+  }
   openxlsx::saveWorkbook(wb, file = output_path, overwrite = TRUE)
   invisible(output_path)
 }
@@ -2699,6 +2832,7 @@ generate_prs_plot <- function(linkages_table,
                               label_size = 3,
                               label_alpha = 0.6) {
   linkages_table <- linkages_table %>%
+    dplyr::filter(!is.na(ITBL), !is.na(ITFL)) %>%
     mutate(
       CATEGORY = coalesce(na_if(as.character(CATEGORY), ""), "Tidak tercatat"),
       ID = as.character(ID)
@@ -2718,8 +2852,8 @@ generate_prs_plot <- function(linkages_table,
       text = paste0(
         "<b>", SECTOR, "</b><br>",
         "Kategori: ", CATEGORY, "<br>",
-        "ITBL: ", round(ITBL, 3), "<br>",
-        "ITFL: ", round(ITFL, 3), "<br>",
+        "IDP (ITBL): ", round(ITBL, 3), "<br>",
+        "IDK (ITFL): ", round(ITFL, 3), "<br>",
         if_else(Quadrant == "Undefined", "Pada garis acuan", as.character(Quadrant))
       )
     )
@@ -2741,8 +2875,8 @@ generate_prs_plot <- function(linkages_table,
     labs(
       title = "Peta keterkaitan antarsektor",
       subtitle = "Garis putus-putus menunjukkan nilai rata-rata (indeks = 1)",
-      x = "Indeks Daya Penyebaran (ITBL)",
-      y = "Indeks Derajat Kepekaan (ITFL)"
+      x = "Indeks Daya Penyebaran (IDP)",
+      y = "Indeks Derajat Kepekaan (IDK)"
     ) +
     theme_minimal(base_size = 12) +
     theme(
@@ -2842,7 +2976,7 @@ generate_multiplier_bar_chart <- function(multiplier_table,
     arrange(desc(VALUE)) %>%
     slice_head(n = top_n) %>%
     mutate(
-      LABEL = format(round(VALUE, digits), trim = TRUE),
+      LABEL = format(signif(VALUE, max(4, digits)), trim = TRUE),
       # Potong label sumbu Y, simpan nama asli untuk tooltip
       SECTOR_SHORT = truncate_label(SECTOR, label_width),
       SECTOR_SHORT = factor(SECTOR_SHORT, levels = rev(SECTOR_SHORT))
@@ -2922,12 +3056,13 @@ generate_gdp_bar_chart <- function(gdp_sector, sector_info, top_n = 10) {
 #' @param sector A tibble with sector names and categories.
 #' @param top_n Integer. Number of top sectors to display before grouping the
 #'   rest into "Lainnya" (default 15).
-#' @param currency Currency code for GDP values expressed in millions.
+#' @param currency Currency code.
+#' @param currency_multiplier Currency units per stored monetary unit.
 #'
 #' @return The plot, plotted data with formatted GDP labels, and number of named sectors.
 #'
 #' @export
-generate_gdp_donut_chart <- function(gdp_baseline, sector, top_n = 15, currency = "IDR") {
+generate_gdp_donut_chart <- function(gdp_baseline, sector, top_n = 15, currency = "IDR", currency_multiplier = 1e6) {
   total_gdp <- sum(gdp_baseline$GDP, na.rm = TRUE)
   
   gdp_sorted <- gdp_baseline %>%
@@ -2947,15 +3082,9 @@ generate_gdp_donut_chart <- function(gdp_baseline, sector, top_n = 15, currency 
   }
   donut_data <- donut_data %>% mutate(CONTRIBUTION = GDP / total_gdp * 100)
 
-  unit_index <- findInterval(abs(donut_data$GDP), c(1e3, 1e6)) + 1L
   currency_prefix <- if (identical(currency, "IDR")) "Rp" else paste0(currency, " ")
-  donut_data$GDP_LABEL <- paste0(
-    currency_prefix,
-    scales::number(donut_data$GDP / c(1, 1e3, 1e6)[unit_index],
-                   accuracy = 0.01, big.mark = ",", decimal.mark = "."),
-    " ", c("juta", "miliar", "triliun")[unit_index]
-  )
-  
+  donut_data$GDP_LABEL <- paste0(currency_prefix, format_money_amount(donut_data$GDP, currency_multiplier))
+
   p <- plot_ly(
     donut_data,
     labels = ~SECTOR,
@@ -2968,7 +3097,7 @@ generate_gdp_donut_chart <- function(gdp_baseline, sector, top_n = 15, currency 
     textinfo = "percent",
     hovertemplate = paste0(
       "<b>%{label}</b><br>",
-      "PDRB: %{customdata}<br>",
+      "NTB: %{customdata}<br>",
       "Kontribusi: %{percent}<extra></extra>"
     ),
     marker = list(
@@ -2977,7 +3106,7 @@ generate_gdp_donut_chart <- function(gdp_baseline, sector, top_n = 15, currency 
     )
   ) %>%
     layout(
-      title = paste("Kontribusi PDRB", top_count, "Sektor Terbesar"),
+      title = paste("Kontribusi NTB", top_count, "Sektor Terbesar"),
       showlegend = TRUE,
       legend = list(
         orientation = "v", 
@@ -3068,16 +3197,15 @@ regeco_help_texts <- list(
   io_file = list(
     title = "Tabel Input/Output",
     body = "<p>Berkas spreadsheet Excel (.xlsx) multi-sheet yang memuat tabel Input-Output regional serta data pendukung analisis.</p>
-            <p>Struktur sheet yang diperlukan:</p>
+            <p>Pada profil data, isi Faktor Pengali Nilai Moneter dengan 1 untuk satuan penuh, 1000 untuk ribuan, atau 1000000 untuk jutaan. Gunakan skala yang sama untuk seluruh tabel. Jika baris ini tidak ada, LUMENS mengasumsikan jutaan.</p>
+            <p>Gunakan lembar berikut.</p>
             <ul>
               <li><code>0. Profil Data</code>: Wilayah, tahun acuan, satuan mata uang, dan sumber data IO.</li>
               <li><code>1. Sektor Ekonomi</code>: Daftar nama sektor, kategori agregasi, dan status sektor berbasis lahan.</li>
-              <li><code>2. Permintaan Antara</code>: Matriks transaksi ekonomi antar sektor produksi.</li>
-              <li><code>3. Permintaan Akhir</code>: Transaksi konsumsi rumah tangga, pemerintah, ekspor, investasi, dll.</li>
-              <li><code>4. Input Primer</code>: Komponen nilai tambah bruto (upah/gaji, surplus usaha, pajak, subsidi).</li>
-              <li><code>5. Tenaga Kerja</code>: Jumlah tenaga kerja (jiwa) per sektor ekonomi.</li>
-              <li><code>6. Proposi Lahan</code>: Matriks alokasi proporsi tutupan lahan terhadap sektor ekonomi.</li>
-              <li><code>7. Laju Pertumbuhan PDRB</code>: Laju pertumbuhan ekonomi riil per sektor.</li>
+              <li><code>2. Tabel IO</code> memuat transaksi antara, permintaan akhir, pajak, impor, dan input primer.</li>
+              <li><code>3. Tenaga Kerja</code> memuat jumlah pekerja per sektor.</li>
+              <li><code>4. Proposi Lahan</code> memuat proporsi luas tiap kelas penutup lahan per sektor.</li>
+              <li><code>5. Laju Pertumbuhan PDRB</code> memuat laju pertumbuhan per sektor.</li>
             </ul>"
   ),
   landuse_table_file = list(
