@@ -4549,7 +4549,7 @@ validate_and_load_scenarios <- function(scenario_specs,
     }
 
     if (is.null(meta)) {
-      warnings_vec <- c(warnings_vec, sprintf("Scenario %d (%s) has no sciendo_metadata.json; using best-effort fallback.", i, lbl))
+      warnings_vec <- c(warnings_vec, sprintf("Scenario %d (%s) has no sciendo_metadata.json.", i, lbl))
     }
 
     loaded[[i]] <- list(
@@ -4902,16 +4902,869 @@ build_comparison_data <- function(validated) {
   )
 }
 
+#' Get Localized Labels for SCIENDO Comparison Report and Shiny UI
+#' @export
+get_compare_report_labels <- function(lang = "id") {
+  is_en <- identical(tolower(lang), "en")
+  if (is_en) {
+    list(
+      is_en        = TRUE,
+      log_summary  = "Click here for Comparison Log",
+      h_summary    = "Summary",
+      h_desc       = "Module brief description",
+      h_input      = "Input data",
+      h_init_map   = "Land-Use/Cover Map Initial",
+      h_pu_map     = "Planning Unit",
+      h_lookup     = "Land-Use/Cover Lookup Table",
+      h_scenarios  = "Compared Scenarios",
+      h_results    = "Results",
+      h_maps       = "1. Synchronized Scenario Projection Maps",
+      h_graphs     = "2. Land Use/Cover Area Comparison Graphs",
+      h_traj       = "2.1 Per-Class Area Trajectory (ha)",
+      h_comp       = "2.2 Landscape Composition Overview",
+      h_land_tbl   = "3. Landscape-Level Area Comparison (ha)",
+      h_pu_tbl     = "4. Planning-Unit-Level Area Comparison (ha)",
+      yr_filter    = "Filter Year:",
+      cls_filter   = "LULC Class:",
+      yr_select    = "Year:",
+      legend_title = "LULC Legend (Shared)",
+      all_years    = "All Years",
+      spread_col   = "Spread (ha)",
+      legend_lulc  = "LULC",
+      log_cap      = "Comparison Log",
+      no_t1        = "Initial LULC map path not available in scenario metadata.",
+      no_pu        = "Planning Unit map path not available in scenario metadata."
+    )
+  } else {
+    list(
+      is_en        = FALSE,
+      log_summary  = "Klik di sini untuk Log Perbandingan",
+      h_summary    = "Ringkasan",
+      h_desc       = "Deskripsi singkat modul",
+      h_input      = "Data yang digunakan",
+      h_init_map   = "Peta Tutupan/Penggunaan Lahan Awal",
+      h_pu_map     = "Peta Unit Perencanaan",
+      h_lookup     = "Tabel Referensi Tutupan/Penggunaan Lahan",
+      h_scenarios  = "Skenario yang Dibandingkan",
+      h_results    = "Hasil",
+      h_maps       = "1. Peta Proyeksi Skenario Tersinkronisasi",
+      h_graphs     = "2. Grafik Perbandingan Luas Tutupan/Penggunaan Lahan",
+      h_traj       = "2.1 Tren Luas per Kelas (ha)",
+      h_comp       = "2.2 Gambaran Komposisi Lanskap",
+      h_land_tbl   = "3. Perbandingan Luas Tingkat Lanskap (ha)",
+      h_pu_tbl     = "4. Perbandingan Luas Tingkat Unit Perencanaan (ha)",
+      yr_filter    = "Filter Tahun:",
+      cls_filter   = "Kelas Tutupan Lahan:",
+      yr_select    = "Tahun:",
+      legend_title = "Legenda Tutupan Lahan",
+      all_years    = "Semua Tahun",
+      spread_col   = "Selisih (ha)",
+      legend_lulc  = "Tutupan Lahan",
+      log_cap      = "Log Perbandingan",
+      no_t1        = "Path peta tutupan lahan awal tidak tersedia pada metadata skenario.",
+      no_pu        = "Path peta unit perencanaan tidak tersedia pada metadata skenario."
+    )
+  }
+}
+
+#' Build Synchronized Multi-Panel Comparison Maps Widget
+#'
+#' Works in both standalone RMarkdown HTML and dynamic Shiny `renderUI`.
+#' @export
+build_compare_maps_widget <- function(comp_data, legend_title = "LULC Legend (Shared)") {
+  years <- comp_data$years
+  scenarios <- comp_data$scenarios
+  lc_lookup <- comp_data$lc_lookup
+  bounds <- comp_data$bounds
+
+  payload_json <- jsonlite::toJSON(list(
+    years       = years,
+    scenarios   = scenarios,
+    scen_uris   = comp_data$scen_uris,
+    id_uris     = comp_data$id_uris,
+    lookup_list = comp_data$lookup_list,
+    dims        = comp_data$dims,
+    bounds      = bounds
+  ), auto_unbox = TRUE)
+
+  make_panel_map <- function(idx) {
+    m <- leaflet::leaflet(width = "100%", height = "320px", options = leaflet::leafletOptions(zoomControl = (idx == 1L))) %>%
+      leaflet::addTiles(
+        urlTemplate = EOX_TILE_URL,
+        attribution = EOX_ATTRIBUTION,
+        options = leaflet::tileOptions(maxZoom = 18)
+      ) %>%
+      leaflet::fitBounds(lng1 = bounds[[1]][2], lat1 = bounds[[1]][1], lng2 = bounds[[2]][2], lat2 = bounds[[2]][1])
+
+    htmlwidgets::onRender(m, sprintf("
+      function(el, x) {
+        var map = this;
+        window._sciendoMaps = window._sciendoMaps || [];
+        window._sciendoMaps[%d] = map;
+        window._sciendoSyncing = false;
+        map.on('moveend zoomend', function() {
+          if (window._sciendoSyncing) return;
+          window._sciendoSyncing = true;
+          var c = map.getCenter();
+          var z = map.getZoom();
+          window._sciendoMaps.forEach(function(other, j) {
+            if (other && j !== %d) other.setView(c, z, { animate: false });
+          });
+          window._sciendoSyncing = false;
+        });
+        if (window._bindSciendoHover) window._bindSciendoHover(map, %d);
+        if (window._initSciendoOverlays) window._initSciendoOverlays();
+      }
+    ", idx - 1L, idx - 1L, idx - 1L))
+  }
+
+  controls_ui <- htmltools::tagList(
+    htmltools::tags$style(htmltools::HTML("
+      .sciendo-raster-overlay {
+        image-rendering: -webkit-optimize-contrast !important;
+        image-rendering: crisp-edges !important;
+        image-rendering: pixelated !important;
+        transition: none !important;
+      }
+      .cmp-hover-tooltip {
+        position: fixed;
+        z-index: 9999;
+        pointer-events: none;
+        background: rgba(15, 23, 42, 0.94);
+        color: #f8fafc;
+        padding: 6px 10px;
+        border-radius: 6px;
+        font-size: 12px;
+        box-shadow: 0 4px 16px rgba(0,0,0,0.3);
+        display: none;
+        align-items: center;
+        gap: 7px;
+        white-space: nowrap;
+      }
+      .cmp-hover-tooltip .swatch {
+        width: 12px; height: 12px; border-radius: 3px;
+        border: 1px solid rgba(255,255,255,0.5); display: inline-block;
+      }
+      .cmp-hover-tooltip .id-badge {
+        background: rgba(255,255,255,0.2); padding: 1px 5px;
+        border-radius: 4px; font-size: 11px; font-weight: 700;
+      }
+      .sciendo-compare-ctrl {
+        display: inline-flex; align-items: center; gap: 12px;
+        background: rgba(255, 255, 255, 0.96); backdrop-filter: blur(8px);
+        color: #0f172a; padding: 7px 14px; border-radius: 35px;
+        box-shadow: 0 8px 30px rgba(0, 0, 0, 0.14); border: 1px solid rgba(0, 0, 0, 0.12);
+        margin-bottom: 12px;
+      }
+      .sciendo-compare-ctrl button {
+        background: #f8fafc; border: 1px solid #cbd5e1; color: #334155;
+        width: 32px; height: 32px; border-radius: 50%; display: flex;
+        align-items: center; justify-content: center; transition: all 0.2s;
+        cursor: pointer; font-size: 1rem; font-weight: 700; line-height: 1;
+      }
+      .sciendo-compare-ctrl button:hover {
+        background: #2563eb; color: white; border-color: #2563eb; transform: scale(1.08);
+      }
+      .sciendo-compare-ctrl button.btn-play { background: #2563eb; color: white; border-color: #2563eb; font-size: 0.85rem; }
+      .sciendo-compare-ctrl button.btn-pause-active {
+        background: #ef4444 !important; color: white !important; border-color: #ef4444 !important;
+      }
+      .sciendo-compare-ctrl .year-badge {
+        font-weight: 600; font-size: 1.1rem; color: #1e293b;
+        letter-spacing: 0.5px; min-width: 52px; text-align: center;
+      }
+      .sciendo-compare-ctrl input[type='range'] { width: 160px; accent-color: #2563eb; cursor: pointer; }
+    ")),
+    htmltools::tags$div(
+      id = "cmp-global-hover-tip",
+      class = "cmp-hover-tooltip",
+      htmltools::tags$span(id = "cmp-tip-swatch", class = "swatch"),
+      htmltools::tags$span(id = "cmp-tip-id", class = "id-badge"),
+      htmltools::tags$span(id = "cmp-tip-name")
+    ),
+    htmltools::tags$div(
+      class = "sciendo-compare-ctrl",
+      htmltools::tags$button(id = "sc-prev", type = "button", title = "Previous", htmltools::HTML("&lsaquo;")),
+      htmltools::tags$span(id = "sc-year-label", class = "year-badge", years[length(years)]),
+      htmltools::tags$input(id = "sc-year-slider", type = "range", min = 0, max = length(years) - 1L, value = length(years) - 1L, step = 1),
+      htmltools::tags$button(id = "sc-next", type = "button", title = "Next", htmltools::HTML("&rsaquo;")),
+      htmltools::tags$button(id = "sc-play", type = "button", class = "btn-play", title = "Play / Stop", htmltools::HTML("&#9654;"))
+    )
+  )
+
+  grid_ui <- htmltools::tags$div(
+    style = "display:grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap:10px;",
+    lapply(seq_along(scenarios), function(i) {
+      htmltools::tags$div(
+        style = "border:1px solid #dee2e6; border-radius:6px; overflow:hidden;",
+        htmltools::tags$div(style = "background:#f1f3f5; padding:6px 10px; font-weight:600; font-size:13px; border-bottom:1px solid #dee2e6;", scenarios[i]),
+        make_panel_map(i)
+      )
+    })
+  )
+
+  legend_ui <- htmltools::tags$div(
+    style = "margin-top:10px; padding:10px 12px; border:1px solid #dee2e6; border-radius:6px; background:#f8f9fa;",
+    htmltools::tags$div(style = "font-weight:600; font-size:13px; margin-bottom:8px;", legend_title),
+    htmltools::tags$div(
+      style = "display:grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap:6px 12px; max-height:180px; overflow-y:auto;",
+      lapply(seq_len(nrow(lc_lookup)), function(k) {
+        htmltools::tags$div(
+          style = "display:flex; align-items:center; gap:6px; font-size:12px;",
+          htmltools::tags$span(style = sprintf("display:inline-block; width:12px; height:12px; border-radius:2px; flex-shrink:0; background:%s; border:1px solid rgba(0,0,0,0.15);", lc_lookup$color_palette[k])),
+          htmltools::tags$span(style = "white-space:nowrap; overflow:hidden; text-overflow:ellipsis;", title = lc_lookup$Category[k], lc_lookup$Category[k])
+        )
+      })
+    )
+  )
+
+  sync_script <- htmltools::tags$script(htmltools::HTML(sprintf("
+    (function() {
+      var payload = %s;
+      if (window._sciendoPlayTimer) { clearInterval(window._sciendoPlayTimer); window._sciendoPlayTimer = null; }
+      window._sciendoMaps = [];
+      var lulcLayers = [];
+      var idPixelCache = {};
+      var lookupById = {};
+      (payload.lookup_list || []).forEach(function(it) { lookupById[it.reclass_id] = it; });
+
+      function loadIdMask(sName, yr) {
+        var key = sName + '||' + yr;
+        if (idPixelCache[key] || !payload.id_uris || !payload.id_uris[sName] || !payload.id_uris[sName][yr]) return;
+        var img = new Image();
+        img.src = payload.id_uris[sName][yr];
+        img.onload = function() {
+          var cvs = document.createElement('canvas');
+          cvs.width = img.width; cvs.height = img.height;
+          var ctx = cvs.getContext('2d', { willReadFrequently: true });
+          ctx.imageSmoothingEnabled = false;
+          ctx.drawImage(img, 0, 0);
+          idPixelCache[key] = ctx.getImageData(0, 0, img.width, img.height).data;
+        };
+      }
+
+      payload.scenarios.forEach(function(sName) {
+        payload.years.forEach(function(yr) { loadIdMask(sName, yr); });
+      });
+
+      window._bindSciendoHover = function(map, scenIdx) {
+        var tip = document.getElementById('cmp-global-hover-tip');
+        var sw  = document.getElementById('cmp-tip-swatch');
+        var idb = document.getElementById('cmp-tip-id');
+        var nm  = document.getElementById('cmp-tip-name');
+        var sName = payload.scenarios[scenIdx];
+
+        map.on('mousemove', function(e) {
+          if (!tip || !payload.dims || !payload.bounds) return;
+          var slider = document.getElementById('sc-year-slider');
+          if (!slider) return;
+          var yIdx = Number(slider.value);
+          var yr = payload.years[yIdx];
+          var data = idPixelCache[sName + '||' + yr];
+          if (!data) { tip.style.display = 'none'; return; }
+
+          var ymin = payload.bounds[0][0], xmin = payload.bounds[0][1];
+          var ymax = payload.bounds[1][0], xmax = payload.bounds[1][1];
+          var lat = e.latlng.lat, lng = e.latlng.lng;
+          if (lng < xmin || lng > xmax || lat < ymin || lat > ymax) { tip.style.display = 'none'; return; }
+
+          var px = Math.floor(((lng - xmin) / (xmax - xmin)) * payload.dims.width);
+          var py = Math.floor(((ymax - lat) / (ymax - ymin)) * payload.dims.height);
+          if (px < 0 || px >= payload.dims.width || py < 0 || py >= payload.dims.height) { tip.style.display = 'none'; return; }
+
+          var off = (py * payload.dims.width + px) * 4;
+          if (data[off + 3] === 0) { tip.style.display = 'none'; return; }
+
+          var recId = data[off] + (data[off + 1] * 256);
+          var info = lookupById[recId];
+          if (!info) { tip.style.display = 'none'; return; }
+
+          sw.style.background = info.color;
+          idb.textContent = 'ID ' + info.id;
+          nm.textContent = info.name;
+          if (e.originalEvent) {
+            tip.style.left = (e.originalEvent.clientX + 14) + 'px';
+            tip.style.top  = (e.originalEvent.clientY - 14) + 'px';
+          }
+          tip.style.display = 'flex';
+        });
+        map.on('mouseout movestart zoomstart dragstart', function() {
+          if (tip) tip.style.display = 'none';
+        });
+      };
+
+      function updateLayers() {
+        var slider = document.getElementById('sc-year-slider');
+        var lbl = document.getElementById('sc-year-label');
+        if (!slider || !lbl) return;
+        var yIdx = Number(slider.value);
+        var yr = payload.years[yIdx];
+        lbl.textContent = yr;
+        payload.scenarios.forEach(function(sName, i) {
+          if (lulcLayers[i]) lulcLayers[i].setUrl(payload.scen_uris[sName][yr]);
+        });
+      }
+
+      window.sciendoResizeCompareMaps = function() {
+        if (!window._sciendoMaps) return;
+        window._sciendoMaps.forEach(function(m) {
+          if (m && typeof m.invalidateSize === 'function') m.invalidateSize();
+        });
+      };
+
+      window._initSciendoOverlays = function() {
+        try {
+          if (!window._sciendoMaps || window._sciendoMaps.filter(Boolean).length < payload.scenarios.length) return;
+          if (lulcLayers.length > 0) return;
+          var initYr = payload.years[payload.years.length - 1];
+          payload.scenarios.forEach(function(sName, i) {
+            lulcLayers[i] = L.imageOverlay(payload.scen_uris[sName][initYr], payload.bounds, {
+              opacity: 0.85,
+              className: 'sciendo-raster-overlay'
+            }).addTo(window._sciendoMaps[i]);
+          });
+          if (window.sciendoResizeCompareMaps) setTimeout(window.sciendoResizeCompareMaps, 50);
+          var slider = document.getElementById('sc-year-slider');
+          var prevBtn = document.getElementById('sc-prev');
+          var nextBtn = document.getElementById('sc-next');
+          var playBtn = document.getElementById('sc-play');
+          if (slider) slider.addEventListener('input', updateLayers);
+          if (prevBtn) prevBtn.addEventListener('click', function() {
+            slider.value = Math.max(0, Number(slider.value) - 1);
+            updateLayers();
+          });
+          if (nextBtn) nextBtn.addEventListener('click', function() {
+            slider.value = Math.min(payload.years.length - 1, Number(slider.value) + 1);
+            updateLayers();
+          });
+          if (playBtn) playBtn.addEventListener('click', function() {
+            if (window._sciendoPlayTimer) {
+              clearInterval(window._sciendoPlayTimer); window._sciendoPlayTimer = null;
+              playBtn.classList.remove('btn-pause-active'); playBtn.innerHTML = '&#9654;';
+              return;
+            }
+            playBtn.classList.add('btn-pause-active'); playBtn.innerHTML = '&#9632;';
+            window._sciendoPlayTimer = setInterval(function() {
+              slider.value = (Number(slider.value) + 1) %% payload.years.length;
+              updateLayers();
+            }, 1200);
+          });
+        } catch (e) { console.error(e); }
+      };
+      if (document.readyState === 'complete') window._initSciendoOverlays();
+      else window.addEventListener('load', window._initSciendoOverlays);
+    })();
+  ", payload_json)))
+
+  htmltools::tagList(controls_ui, grid_ui, legend_ui, sync_script)
+}
+
+#' Build Interactive Comparison Charts Widget (Trajectory + Composition + Merge Classes)
+#'
+#' Compatible with both Bootstrap 3 RMarkdown HTML and Bootstrap 5 Shiny `renderUI`.
+#' @export
+build_compare_charts_widget <- function(comp_data, lang = "id") {
+  lbls <- get_compare_report_labels(lang)
+  is_en <- lbls$is_en
+  years <- comp_data$years
+  scenarios <- comp_data$scenarios
+  lc_lookup <- comp_data$lc_lookup
+  land_df <- comp_data$landscape_df
+  classes <- lc_lookup$Category
+  yrs_int <- as.integer(years)
+
+  traj_data <- list()
+  p <- plotly::plot_ly()
+  p$elementId <- "cmp-traj-plot"
+
+  for (cls in classes) {
+    traj_data[[cls]] <- list()
+    sub <- land_df %>% dplyr::filter(Category == cls)
+    for (s_name in scenarios) {
+      s_sub <- sub %>% dplyr::filter(Scenario == s_name) %>% dplyr::arrange(Year)
+      traj_data[[cls]][[s_name]] <- as.numeric(s_sub$Area_ha)
+    }
+  }
+
+  for (s_name in scenarios) {
+    s_sub <- land_df %>% dplyr::filter(Category == classes[1], Scenario == s_name) %>% dplyr::arrange(Year)
+    p <- p %>% plotly::add_trace(
+      x = as.character(s_sub$Year),
+      y = s_sub$Area_ha,
+      type = "scatter",
+      mode = "lines+markers",
+      name = s_name,
+      legendgroup = s_name,
+      hovertemplate = paste0("<b>", s_name, "</b><br>Year: %{x}<br>Area: %{y:,.0f} ha<extra></extra>")
+    )
+  }
+
+  p <- p %>% plotly::layout(
+    title = list(text = classes[1], x = 0.02),
+    margin = list(t = 45, b = 60),
+    xaxis = list(title = if (is_en) "Year" else "Tahun", type = "category"),
+    yaxis = list(title = if (is_en) "Area (ha)" else "Luas (ha)", tickformat = ",", autorange = TRUE),
+    legend = list(orientation = "h", y = -0.22)
+  )
+
+  p_ov <- plotly::plot_ly()
+  p_ov$elementId <- "cmp-ov-plot"
+
+  for (y_i in seq_along(yrs_int)) {
+    yr_val <- yrs_int[y_i]
+    df_yr <- land_df %>% dplyr::filter(Year == yr_val)
+    for (c_i in seq_along(classes)) {
+      cls <- classes[c_i]
+      sub_c <- df_yr %>% dplyr::filter(Category == cls) %>%
+        dplyr::mutate(Scenario = factor(Scenario, levels = rev(scenarios))) %>%
+        dplyr::arrange(Scenario)
+      p_ov <- p_ov %>% plotly::add_trace(
+        y = sub_c$Scenario,
+        x = sub_c$Area_ha,
+        type = "bar",
+        orientation = "h",
+        name = cls,
+        marker = list(color = lc_lookup$color_palette[c_i]),
+        visible = (y_i == length(yrs_int)),
+        hovertemplate = paste0("%{y}<br>", cls, ": %{x:,.0f} ha<extra></extra>")
+      )
+    }
+  }
+
+  p_ov <- p_ov %>% plotly::layout(
+    barmode = "stack",
+    title = list(text = as.character(yrs_int[length(yrs_int)]), x = 0.02),
+    xaxis = list(title = if (is_en) "Area (ha)" else "Luas (ha)", tickformat = ",", autorange = TRUE),
+    yaxis = list(title = ""),
+    margin = list(l = 130, r = 20, t = 45, b = 50),
+    legend = list(orientation = "v", x = 1.02, y = 1)
+  )
+
+  ov_yr_opts <- lapply(seq_along(yrs_int), function(y_i) {
+    if (y_i == length(yrs_int)) {
+      htmltools::tags$option(value = y_i - 1L, selected = "selected", as.character(yrs_int[y_i]))
+    } else {
+      htmltools::tags$option(value = y_i - 1L, as.character(yrs_int[y_i]))
+    }
+  })
+
+  mrg_btn_txt <- if (is_en) "+ Merge classes" else "+ Gabungan kelas"
+  mrg_name_ph <- if (is_en) "Group name (e.g. Natural Forest)" else "Nama grup (mis. Hutan Alam)"
+  mrg_add_txt <- if (is_en) "Add Group" else "Tambah Grup"
+  exc_lbl     <- if (is_en) "Exclude classes:" else "Kecualikan kelas:"
+  exc_ph      <- if (is_en) "None" else "Tidak ada"
+
+  cls_opts <- lapply(classes, function(cls) htmltools::tags$option(value = cls, cls))
+  mrg_pop_items <- lapply(classes, function(cls) {
+    htmltools::tags$label(
+      class = "sc-ms-item",
+      htmltools::tags$input(type = "checkbox", value = cls),
+      htmltools::tags$span(cls)
+    )
+  })
+
+  shared_ctrl_ui <- htmltools::tags$div(
+    class = "sc-ctrl-bar",
+    htmltools::tags$select(id = "cmp-traj-select", class = "form-control form-select form-select-sm input-sm sc-ctrl-select", cls_opts),
+    build_sciendo_multiselect("cmp-ov-exc-ms", exc_lbl, classes, placeholder = exc_ph),
+    htmltools::tags$div(
+      class = "sc-mrg-wrap", id = "cmp-mrg-wrap",
+      htmltools::tags$button(type = "button", id = "cmp-mrg-btn", class = "sc-mrg-btn", mrg_btn_txt),
+      htmltools::tags$div(
+        class = "sc-mrg-pop",
+        htmltools::tags$input(
+          type = "text", id = "cmp-mrg-name", class = "form-control input-sm form-control-sm",
+          style = "width:100%; height:32px; font-size:13px;", placeholder = mrg_name_ph
+        ),
+        htmltools::tags$div(class = "sc-mrg-pop-list", mrg_pop_items),
+        htmltools::tags$button(
+          type = "button", id = "cmp-mrg-add", class = "btn btn-primary btn-sm",
+          style = "width:100%; background:#096456; border-color:#096456; font-size:13px;", mrg_add_txt
+        )
+      )
+    )
+  )
+  chips_bar <- htmltools::tags$div(id = "cmp-mrg-chips", class = "sc-mrg-chips", style = "display:none;")
+
+  yr_ctrl_ui <- htmltools::tags$div(
+    style = "margin-bottom:8px; display:inline-flex; align-items:center; gap:8px;",
+    htmltools::tags$label(`for` = "cmp-ov-year-select", style = "margin:0; font-weight:600; font-size:13px;", lbls$yr_select),
+    htmltools::tags$select(
+      id = "cmp-ov-year-select",
+      class = "form-control form-select form-select-sm input-sm",
+      style = "width:140px; height:34px; font-size:13px; display:inline-block;",
+      ov_yr_opts
+    )
+  )
+
+  cmp_tabs_ui <- htmltools::tags$div(
+    class = "tabbable",
+    htmltools::tags$ul(
+      class = "nav nav-tabs", role = "tablist",
+      htmltools::tags$li(
+        class = "nav-item active",
+        htmltools::tags$a(class = "nav-link active", href = "#cmp-tab-traj", `data-toggle` = "tab", `data-bs-toggle` = "tab", `data-cmp-plot` = "cmp-traj-plot", lbls$h_traj)
+      ),
+      htmltools::tags$li(
+        class = "nav-item",
+        htmltools::tags$a(class = "nav-link", href = "#cmp-tab-comp", `data-toggle` = "tab", `data-bs-toggle` = "tab", `data-cmp-plot` = "cmp-ov-plot", lbls$h_comp)
+      )
+    ),
+    htmltools::tags$div(
+      class = "tab-content", style = "padding-top:12px;",
+      htmltools::tags$div(id = "cmp-tab-traj", class = "tab-pane active", p),
+      htmltools::tags$div(id = "cmp-tab-comp", class = "tab-pane", yr_ctrl_ui, p_ov)
+    )
+  )
+
+  cmp_cfg_js <- paste0(
+    "var trajData = ", jsonlite::toJSON(traj_data, auto_unbox = FALSE), ",\n",
+    "    scenarios = ", jsonlite::toJSON(scenarios, auto_unbox = FALSE), ",\n",
+    "    classes = ", jsonlite::toJSON(classes, auto_unbox = FALSE), ",\n",
+    "    defaultCls = ", jsonlite::toJSON(classes[1], auto_unbox = TRUE), ",\n",
+    "    mergePrefix = ", jsonlite::toJSON(if (is_en) "Merged" else "Gabungan", auto_unbox = TRUE), ",\n",
+    "    nYrs = ", length(yrs_int), ";\n"
+  )
+
+  cmp_charts_js <- htmltools::tags$script(htmltools::HTML(paste0(
+    "(function(){\n",
+    cmp_cfg_js,
+    "    var groups = [];
+      var mrgColors = ['#096456', '#D97706', '#2563EB', '#9333EA', '#DC2626', '#0D9488', '#4F46E5'];
+
+      function usedInGroups() {
+        var used = {};
+        groups.forEach(function(g){ g.classes.forEach(function(c){ used[c] = true; }); });
+        return used;
+      }
+
+      function refreshBuilderOptions() {
+        var mrgWrap = document.getElementById('cmp-mrg-wrap');
+        if (!mrgWrap) return;
+        var used = usedInGroups();
+        mrgWrap.querySelectorAll('.sc-mrg-pop-list .sc-ms-item').forEach(function(lbl){
+          var cb = lbl.querySelector('input[type=checkbox]');
+          if (!cb) return;
+          if (used[cb.value]) {
+            cb.checked = false; cb.disabled = true; lbl.classList.add('disabled');
+          } else {
+            cb.disabled = false; lbl.classList.remove('disabled');
+          }
+        });
+      }
+
+      function syncSelectOptions(selectValue) {
+        var sel = document.getElementById('cmp-traj-select');
+        if (!sel) return;
+        var prev = selectValue || sel.value;
+        sel.querySelectorAll('option[data-group-idx]').forEach(function(o){ o.remove(); });
+        groups.forEach(function(g, idx){
+          var opt = document.createElement('option');
+          opt.value = '__GRP__' + idx;
+          opt.textContent = g.name;
+          opt.setAttribute('data-group-idx', String(idx));
+          sel.appendChild(opt);
+        });
+        if (prev && Array.prototype.some.call(sel.options, function(o){ return o.value === prev; })) {
+          sel.value = prev;
+        } else if (sel.options.length > 0) {
+          sel.selectedIndex = 0;
+        }
+      }
+
+      function renderChips() {
+        var chipsBar = document.getElementById('cmp-mrg-chips');
+        if (!chipsBar) return;
+        chipsBar.innerHTML = '';
+        if (groups.length === 0) { chipsBar.style.display = 'none'; return; }
+        chipsBar.style.display = 'flex';
+        groups.forEach(function(g, idx){
+          var chip = document.createElement('span');
+          chip.className = 'sc-mrg-chip';
+          chip.style.background = g.color;
+          chip.title = g.classes.join(', ');
+          var txt = document.createElement('span');
+          txt.textContent = g.name + ' (' + g.classes.length + ')';
+          var rm = document.createElement('button');
+          rm.type = 'button';
+          rm.innerHTML = '&times;';
+          rm.onclick = function() {
+            groups.splice(idx, 1);
+            refreshBuilderOptions();
+            renderChips();
+            syncSelectOptions();
+            updateCmpAll();
+          };
+          chip.appendChild(txt);
+          chip.appendChild(rm);
+          chipsBar.appendChild(chip);
+        });
+      }
+
+      function updateCmpAll() {
+        var sel = document.getElementById('cmp-traj-select');
+        var excWrap = document.getElementById('cmp-ov-exc-ms');
+        var yrSel = document.getElementById('cmp-ov-year-select');
+        var elTraj = document.getElementById('cmp-traj-plot');
+        var elOv = document.getElementById('cmp-ov-plot');
+
+        var excluded = window.__scMsGetSelected ? window.__scMsGetSelected(excWrap) : [];
+        var groupedSet = {};
+        groups.forEach(function(g){
+          g.classes.forEach(function(c){
+            if (excluded.indexOf(c) === -1) groupedSet[c] = true;
+          });
+        });
+
+        if (sel && elTraj && window.Plotly) {
+          var val = sel.value || defaultCls;
+          var targetClasses = [];
+          var titleTxt = val;
+          if (val.indexOf('__GRP__') === 0) {
+            var gIdx = parseInt(val.replace('__GRP__', ''), 10);
+            var grp = groups[gIdx];
+            if (grp) {
+              targetClasses = grp.classes.filter(function(c){ return excluded.indexOf(c) === -1; });
+              titleTxt = grp.name;
+            }
+          } else {
+            targetClasses = [val];
+          }
+          if (targetClasses.length === 0) {
+            var avail = classes.filter(function(c){ return excluded.indexOf(c) === -1; });
+            targetClasses = [avail.length > 0 ? avail[0] : defaultCls];
+            titleTxt = targetClasses[0];
+          }
+
+          var yUpdates = scenarios.map(function(sName){
+            var firstArr = (trajData[targetClasses[0]] && trajData[targetClasses[0]][sName]) ? trajData[targetClasses[0]][sName] : [];
+            var sum = firstArr.map(function(){ return 0; });
+            targetClasses.forEach(function(cls){
+              var arr = (trajData[cls] && trajData[cls][sName]) ? trajData[cls][sName] : [];
+              for (var i = 0; i < sum.length; i++) sum[i] += Number(arr[i] || 0);
+            });
+            return sum;
+          });
+          Plotly.restyle(elTraj, { y: yUpdates });
+          Plotly.relayout(elTraj, { 'title.text': titleTxt, 'yaxis.autorange': true });
+        }
+
+        if (yrSel && elOv && window.Plotly && elOv.data) {
+          var baseCount = nYrs * classes.length;
+          if (elOv.data.length > baseCount) {
+            var delC = [];
+            for (var d = baseCount; d < elOv.data.length; d++) delC.push(d);
+            Plotly.deleteTraces(elOv, delC);
+          }
+          var yrIdx = parseInt(yrSel.value, 10);
+          var vis = [];
+          for (var y = 0; y < nYrs; y++) {
+            for (var c = 0; c < classes.length; c++) {
+              var clsC = classes[c];
+              vis.push(y === yrIdx && excluded.indexOf(clsC) === -1 && !groupedSet[clsC]);
+            }
+          }
+          Plotly.restyle(elOv, {visible: vis});
+
+          if (groups.length > 0 && elOv.data[0]) {
+            var yVals = elOv.data[0].y;
+            var addC = [];
+            groups.forEach(function(g){
+              var activeCls = g.classes.filter(function(c){ return excluded.indexOf(c) === -1; });
+              if (activeCls.length === 0) return;
+              var xSum = yVals.map(function(){ return 0; });
+              activeCls.forEach(function(mc){
+                var idx = classes.indexOf(mc);
+                var traceIdx = yrIdx * classes.length + idx;
+                if (idx !== -1 && elOv.data[traceIdx]) {
+                  for (var k = 0; k < yVals.length; k++) {
+                    xSum[k] += Number(elOv.data[traceIdx].x[k] || 0);
+                  }
+                }
+              });
+              addC.push({
+                x: xSum, y: yVals, type: 'bar', orientation: 'h', name: g.name,
+                marker: { color: g.color },
+                hovertemplate: '%{y}<br>' + g.name + ': %{x:,.0f} ha<extra></extra>'
+              });
+            });
+            if (addC.length > 0) Plotly.addTraces(elOv, addC);
+          }
+
+          Plotly.relayout(elOv, {
+            'title.text': yrSel.options[yrSel.selectedIndex].text,
+            'xaxis.autorange': true
+          });
+        }
+      }
+
+      window.sciendoResizeCompareCharts = function() {
+        if (!window.Plotly) return;
+        ['cmp-traj-plot', 'cmp-ov-plot'].forEach(function(pid){
+          var pel = document.getElementById(pid);
+          if (pel && pel.offsetParent !== null) Plotly.Plots.resize(pel);
+        });
+      };
+
+      function initCompareCharts() {
+        var sel = document.getElementById('cmp-traj-select');
+        var excWrap = document.getElementById('cmp-ov-exc-ms');
+        var yrSel = document.getElementById('cmp-ov-year-select');
+        var mrgWrap = document.getElementById('cmp-mrg-wrap');
+        var mrgBtn = document.getElementById('cmp-mrg-btn');
+        var mrgName = document.getElementById('cmp-mrg-name');
+        var mrgAdd = document.getElementById('cmp-mrg-add');
+        if (!sel || sel.getAttribute('data-cmp-bound') === '1') return;
+        sel.setAttribute('data-cmp-bound', '1');
+
+        if (excWrap && window.__scMsRenderDisplay) window.__scMsRenderDisplay(excWrap);
+        sel.addEventListener('change', updateCmpAll);
+        if (excWrap) excWrap.addEventListener('sc:change', updateCmpAll);
+        if (yrSel) yrSel.addEventListener('change', updateCmpAll);
+
+        if (mrgBtn && mrgWrap) {
+          mrgBtn.addEventListener('click', function(e){
+            e.stopPropagation();
+            mrgWrap.classList.toggle('open');
+          });
+        }
+        if (!window.__scCmpMrgBound) {
+          window.__scCmpMrgBound = true;
+          document.addEventListener('click', function(e){
+            var mw = document.getElementById('cmp-mrg-wrap');
+            if (mw && !mw.contains(e.target)) mw.classList.remove('open');
+          });
+        }
+        if (mrgAdd && mrgWrap) {
+          mrgAdd.addEventListener('click', function(){
+            var checked = [];
+            mrgWrap.querySelectorAll('.sc-mrg-pop-list input[type=checkbox]:checked').forEach(function(cb){
+              checked.push(cb.value);
+            });
+            if (checked.length === 0) return;
+            var nm = (mrgName && mrgName.value.trim()) ? mrgName.value.trim() : (mergePrefix + ' ' + (groups.length + 1));
+            var col = mrgColors[groups.length % mrgColors.length];
+            groups.push({ name: nm, classes: checked, color: col });
+            var newVal = '__GRP__' + (groups.length - 1);
+            if (mrgName) mrgName.value = '';
+            mrgWrap.querySelectorAll('.sc-mrg-pop-list input[type=checkbox]').forEach(function(cb){ cb.checked = false; });
+            mrgWrap.classList.remove('open');
+            refreshBuilderOptions();
+            renderChips();
+            syncSelectOptions(newVal);
+            updateCmpAll();
+          });
+        }
+
+        document.querySelectorAll('a[data-cmp-plot]').forEach(function(a){
+          a.addEventListener('click', function(){
+            var pid = a.getAttribute('data-cmp-plot');
+            setTimeout(function(){
+              var pel = document.getElementById(pid);
+              if (pel && window.Plotly) Plotly.Plots.resize(pel);
+            }, 60);
+          });
+        });
+      }
+
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', initCompareCharts);
+      } else {
+        setTimeout(initCompareCharts, 30);
+      }
+    })();
+  ")))
+
+  htmltools::tagList(sciendo_multiselect_assets(), shared_ctrl_ui, chips_bar, cmp_tabs_ui, cmp_charts_js)
+}
+
+#' Build LULC-ID-Sorted Comparison DT Table with Year Filter
+#' @export
+build_compare_dt_with_year_filter <- function(df_long, wrap_id, sel_id, scenarios, years, lbls, page_len = 12) {
+  df_wide <- df_long %>%
+    dplyr::select(Year, ID, Category, Scenario, Area_ha) %>%
+    tidyr::pivot_wider(names_from = Scenario, values_from = Area_ha, values_fill = 0) %>%
+    dplyr::arrange(Year, ID) %>%
+    dplyr::select(-ID)
+
+  yr_opts <- c(
+    list(htmltools::tags$option(value = "", lbls$all_years)),
+    lapply(years, function(y) htmltools::tags$option(value = y, y))
+  )
+
+  filter_ui <- htmltools::tags$div(
+    style = "margin:8px 0; display:flex; align-items:center; gap:8px;",
+    htmltools::tags$label(`for` = sel_id, style = "margin:0; font-weight:600;", lbls$yr_filter),
+    htmltools::tags$select(
+      id = sel_id,
+      class = "form-control form-select form-select-sm input-sm",
+      style = "width:140px; display:inline-block;",
+      onchange = sprintf("var dt = jQuery('#%s table.dataTable').DataTable(); dt.column(0).search(this.value).draw();", wrap_id),
+      yr_opts
+    )
+  )
+
+  dt <- DT::datatable(
+    df_wide,
+    rownames = FALSE,
+    extensions = c("Buttons", "Responsive"),
+    options = list(
+      order = list(),
+      dom = "Blfrtip",
+      buttons = list(
+        list(extend = "copy",  className = "btn btn-default btn-light btn-sm"),
+        list(extend = "csv",   className = "btn btn-default btn-light btn-sm"),
+        list(extend = "excel", className = "btn btn-default btn-light btn-sm")
+      ),
+      pageLength = page_len,
+      scrollX = TRUE
+    )
+  )
+  num_cols <- base::intersect(scenarios, names(df_wide))
+  if (length(num_cols) > 0L) {
+    dt <- dt %>% DT::formatRound(columns = num_cols, digits = 1)
+  }
+
+  htmltools::tagList(filter_ui, htmltools::tags$div(id = wrap_id, dt))
+}
+
+#' Build Collapsible Planning-Unit Comparison Tables Widget
+#' @export
+build_compare_pu_tables_widget <- function(pu_df, scenarios, years, lbls) {
+  if (is.null(pu_df) || nrow(pu_df) == 0L) {
+    return(htmltools::tags$p(lbls$no_pu))
+  }
+  pu_labels <- unique(pu_df$PU_Name)
+  pu_tags <- lapply(seq_along(pu_labels), function(idx) {
+    pu_label <- pu_labels[idx]
+    pu_sub <- pu_df %>% dplyr::filter(PU_Name == pu_label)
+    wrap_id <- paste0("pu-table-wrap-", idx)
+    htmltools::tags$details(
+      style = "margin-bottom: 20px; border: 1px solid #ddd; border-radius: 5px; padding: 10px;",
+      ontoggle = sprintf("if(this.open && window.jQuery){ setTimeout(function(){ jQuery('#%s table.dataTable').DataTable().columns.adjust(); }, 30); }", wrap_id),
+      htmltools::tags$summary(
+        style = "font-weight: bold; font-size: 1.1em; cursor: pointer; padding: 10px; background-color: #f8f9fa; border-radius: 3px; margin: -10px -10px 15px -10px;",
+        pu_label
+      ),
+      build_compare_dt_with_year_filter(pu_sub, wrap_id, paste0("pu-yr-filter-", idx), scenarios, years, lbls, page_len = 10)
+    )
+  })
+  htmltools::tagList(pu_tags)
+}
+
 #' Render the SCIENDO Scenario Comparison Report
 #'
 #' @param validated List returned by `validate_and_load_scenarios()`.
 #' @param output_dir Output directory for the rendered HTML report.
 #' @param lang Language code (`"id"` or `"en"`).
+#' @param comp_data Optional pre-computed `build_comparison_data()` list.
 #' @return Full path to the generated HTML report.
 #' @export
-generate_sciendo_compare_report <- function(validated, output_dir, lang = "id") {
+generate_sciendo_compare_report <- function(validated, output_dir, lang = "id", comp_data = NULL) {
   start_time <- format(Sys.time(), "%Y-%m-%d %H:%M:%S")
-  comp_data <- build_comparison_data(validated)
+  if (is.null(comp_data)) {
+    comp_data <- build_comparison_data(validated)
+  }
   end_time <- format(Sys.time(), "%Y-%m-%d %H:%M:%S")
 
   tmpl_name <- "sciendo_compare_report_template.Rmd"

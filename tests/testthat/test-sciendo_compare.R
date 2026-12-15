@@ -212,3 +212,36 @@ test_that("validate_and_load_scenarios enforces require_t1_pu and validates T1/P
   )
   expect_equal(res_good$status, "ok")
 })
+
+test_that("Shared comparison widget helpers build valid htmltools tags and reuse cached comp_data", {
+  root <- tempfile("sciendo_widgets_")
+  dir.create(root, recursive = TRUE, showWarnings = FALSE)
+  on.exit(unlink(root, recursive = TRUE), add = TRUE)
+
+  v1 <- rep(c(1L, 2L), each = 8)
+  v2 <- rep(c(1L, 1L, 2L, 2L), each = 4)
+  d1 <- make_mock_scen_dir(root, "BAU", c(2030L, 2035L), list(v1, v1))
+  d2 <- make_mock_scen_dir(root, "Green", c(2030L, 2035L), list(v2, v2))
+  val <- validate_and_load_scenarios(list(list(label = "BAU", dir = d1), list(label = "Green", dir = d2)))
+  agg <- build_comparison_data(val)
+
+  maps_ui <- build_compare_maps_widget(agg, legend_title = "Legend")
+  expect_true(inherits(maps_ui, "shiny.tag.list") || inherits(maps_ui, "shiny.tag"))
+
+  charts_ui <- build_compare_charts_widget(agg, lang = "id")
+  expect_true(inherits(charts_ui, "shiny.tag.list") || inherits(charts_ui, "shiny.tag"))
+
+  lbls <- get_compare_report_labels("id")
+  tbl_ui <- build_compare_dt_with_year_filter(agg$landscape_df, "test-wrap", "test-sel", agg$scenarios, agg$years, lbls)
+  expect_true(inherits(tbl_ui, "shiny.tag.list") || inherits(tbl_ui, "shiny.tag"))
+
+  pu_ui <- build_compare_pu_tables_widget(agg$pu_df, agg$scenarios, agg$years, lbls)
+  expect_true(inherits(pu_ui, "shiny.tag.list") || inherits(pu_ui, "shiny.tag"))
+
+  pu_empty_ui <- build_compare_pu_tables_widget(agg$pu_df[0, , drop = FALSE], agg$scenarios, agg$years, lbls)
+  expect_true(inherits(pu_empty_ui, "shiny.tag"))
+
+  out_dir <- file.path(root, "out")
+  html_cached <- generate_sciendo_compare_report(val, output_dir = out_dir, lang = "id", comp_data = agg)
+  expect_true(file.exists(html_cached))
+})

@@ -161,7 +161,16 @@ cmp_err_out_dir,Please select a Scenario Comparison Output Folder.
 cmp_msg_success,Comparison report generated successfully!
 cmp_baseline_sub,Upload Initial Land Cover and Planning Unit maps if not already provided on the left panel.
 cmp_scen_lbl_prefix,Scenario Name
-cmp_scen_dir_prefix,Output Folder Scenario
-ph_cmp_folder,Paste folder path or click Browse...
+cmp_scen_dir_prefix,SCIENDO Simulate Output Folder Scenario
+ph_cmp_folder,Enter folder path or click Browse...
 lbl_cmp_pu_lookup,Planning Unit Lookup Table
 ph_cmp_pu_lookup,Upload table (.csv/.xlsx)
+cmp_inputs_toggle,Scenario Inputs & Settings
+cmp_preview_btn,Show Comparison
+cmp_export_btn,Generate Report
+cmp_export_lbl,Output Folder:
+cmp_subtab_maps,1. Maps
+cmp_subtab_charts,2. Graphs
+cmp_subtab_land_tbl,3. Landscape Table
+cmp_subtab_pu_tbl,4. Planning Unit Tables
+cmp_preview_loading,Building live comparison...

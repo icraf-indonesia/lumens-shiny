@@ -161,7 +161,16 @@ cmp_err_out_dir,Silakan pilih Folder Output Perbandingan Skenario.
 cmp_msg_success,Laporan perbandingan berhasil dibuat!
 cmp_baseline_sub,Unggah peta Tutupan Lahan Awal dan Unit Perencanaan jika belum diisi di panel sebelah kiri.
 cmp_scen_lbl_prefix,Nama Skenario
-cmp_scen_dir_prefix,Folder Output Skenario
-ph_cmp_folder,Tempel path folder atau klik Browse...
+cmp_scen_dir_prefix,Folder Output SCIENDO Simulate Skenario
+ph_cmp_folder,Tulis alamat folder atau klik Browse...
 lbl_cmp_pu_lookup,Tabel Referensi Unit Perencanaan
 ph_cmp_pu_lookup,Unggah tabel (.csv/.xlsx)
+cmp_inputs_toggle,Input & Pengaturan Skenario
+cmp_preview_btn,Tampilkan Perbandingan
+cmp_export_btn,Buat Laporan
+cmp_export_lbl,Folder Output:
+cmp_subtab_maps,1. Peta Proyeksi
+cmp_subtab_charts,2. Grafik Luas
+cmp_subtab_land_tbl,3. Tabel Lanskap
+cmp_subtab_pu_tbl,4. Tabel Unit Perencanaan
+cmp_preview_loading,Memuat perbandingan...

@@ -302,6 +302,22 @@ ui <- fluidPage(
         max-width: 100% !important;
         margin-bottom: 0 !important;
       }
+      #cmp-inputs-details > summary::-webkit-details-marker {
+        display: none;
+      }
+      #cmp-inputs-details[open] > summary .cmp-chevron {
+        transform: rotate(180deg);
+      }
+      #cmp-inputs-details > summary .cmp-chevron {
+        transition: transform 0.2s ease;
+        display: inline-block;
+      }
+      .cmp-export-bar .cmp-dir-group > .shiny-bound-input,
+      .cmp-export-bar .cmp-dir-group .form-control {
+        height: 32px !important;
+        min-height: 32px !important;
+        font-size: 0.85rem !important;
+      }
       .cmp-slot-row label.control-label,
       .cmp-slot-row label.form-label {
         display: block;
@@ -525,62 +541,91 @@ ui <- fluidPage(
         tabPanel(
           title = i18n$t("tab_compare"),
           value = "compare_scenarios",
-          div(
-            style = "padding: 12px 14px; border: 1px solid #ddd; border-radius: 5px; background-color: #fff;",
-            div(
-              class = "d-flex justify-content-between align-items-start gap-2 mb-2",
-              div(
-                h5(i18n$t("cmp_title"), style = "margin: 0 0 2px 0; font-weight: 600;"),
-                tags$small(class = "text-muted", i18n$t("cmp_subtitle"))
-              ),
-              div(
-                class = "d-flex gap-1 flex-shrink-0",
-                actionButton("cmp_add_slot", i18n$t("cmp_add_btn"), class = "btn-sm btn-outline-primary cmp-btn-nowrap"),
-                actionButton("cmp_remove_slot", i18n$t("cmp_remove_btn"), class = "btn-sm btn-outline-secondary cmp-btn-nowrap")
-              )
+          tags$details(
+            id = "cmp-inputs-details",
+            open = "open",
+            class = "mb-3 border rounded bg-white",
+            tags$summary(
+              class = "px-3 py-2 bg-light border-bottom fw-semibold d-flex justify-content-between align-items-center",
+              style = "cursor: pointer; user-select: none; list-style: none;",
+              tags$span(i18n$t("cmp_inputs_toggle")),
+              tags$span(class = "small text-muted cmp-chevron", "\u25BC")
             ),
-            lapply(1:4, function(i) {
-              slot_ui <- div(
-                id = paste0("cmp_slot_row_", i),
-                class = "p-2 mb-2 border rounded bg-light cmp-slot-row",
+            div(
+              style = "padding: 12px 14px;",
+              div(
+                class = "d-flex justify-content-between align-items-start gap-2 mb-2",
                 div(
-                  class = "row g-2 align-items-end",
+                  h5(i18n$t("cmp_title"), style = "margin: 0 0 2px 0; font-weight: 600;"),
+                  tags$small(class = "text-muted", i18n$t("cmp_subtitle"))
+                ),
+                div(
+                  class = "d-flex gap-1 flex-shrink-0",
+                  actionButton("cmp_add_slot", i18n$t("cmp_add_btn"), class = "btn-sm btn-outline-primary cmp-btn-nowrap"),
+                  actionButton("cmp_remove_slot", i18n$t("cmp_remove_btn"), class = "btn-sm btn-outline-secondary cmp-btn-nowrap")
+                )
+              ),
+              lapply(1:4, function(i) {
+                slot_ui <- div(
+                  id = paste0("cmp_slot_row_", i),
+                  class = "p-2 mb-2 border rounded bg-light cmp-slot-row",
                   div(
-                    class = "col-md-4",
-                    textInput(paste0("cmp_label_", i), tagList(i18n$t("cmp_scen_lbl_prefix"), paste0(" ", i)), value = "", placeholder = tr("ph_scenario_label", "id"), width = "100%")
-                  ),
-                  div(
-                    class = "col-md-8",
-                    tags$label(class = "form-label", `for` = paste0("cmp_dir_", i), tagList(i18n$t("cmp_scen_dir_prefix"), paste0(" ", i))),
+                    class = "row g-2 align-items-end",
                     div(
-                      class = "cmp-dir-group",
-                      shinyDirButton(paste0("cmp_browse_", i), "Browse...", "Select simulation output folder", class = "btn btn-outline-secondary btn-sm"),
-                      textInput(paste0("cmp_dir_", i), label = NULL, value = "", placeholder = tr("ph_cmp_folder", "id"))
+                      class = "col-md-4",
+                      textInput(paste0("cmp_label_", i), tagList(i18n$t("cmp_scen_lbl_prefix"), paste0(" ", i)), value = "", placeholder = tr("ph_scenario_label", "id"), width = "100%")
+                    ),
+                    div(
+                      class = "col-md-8",
+                      tags$label(class = "form-label", `for` = paste0("cmp_dir_", i), tagList(i18n$t("cmp_scen_dir_prefix"), paste0(" ", i))),
+                      div(
+                        class = "cmp-dir-group",
+                        shinyDirButton(paste0("cmp_browse_", i), "Browse...", "Select simulation output folder", class = "btn btn-outline-secondary btn-sm"),
+                        textInput(paste0("cmp_dir_", i), label = NULL, value = "", placeholder = tr("ph_cmp_folder", "id"))
+                      )
                     )
                   )
                 )
-              )
-              if (i > 2) shinyjs::hidden(slot_ui) else slot_ui
-            }),
-            div(
-              class = "p-2 mt-2 border rounded bg-light",
+                if (i > 2) shinyjs::hidden(slot_ui) else slot_ui
+              }),
               uiOutput("cmp_conditional_inputs_ui"),
               div(
-                class = "mb-2",
-                tags$label(class = "form-label", `for` = "cmp_out_dir", i18n$t("cmp_out_dir")),
+                class = "d-flex gap-2 mt-2",
+                actionButton("btn_compare_preview", i18n$t("cmp_preview_btn"), style = "background-color: #008CBA; color: white; font-weight: 600;")
+              ),
+              div(class = "mt-2", uiOutput("cmp_preflight_banner"))
+            )
+          ),
+          shinyjs::hidden(
+            div(
+              id = "cmp_results_wrapper",
+              style = "padding: 12px 14px; border: 1px solid #ddd; border-radius: 5px; background-color: #fff;",
+              div(
+                class = "d-flex flex-wrap align-items-center justify-content-between gap-2 p-2 mb-3 border rounded bg-light cmp-export-bar",
                 div(
-                  class = "cmp-dir-group",
-                  shinyDirButton("cmp_out_browse", "Browse...", "Select output directory", class = "btn btn-outline-secondary btn-sm"),
-                  textInput("cmp_out_dir", label = NULL, value = "", placeholder = tr("ph_cmp_folder", "id"))
+                  class = "d-flex align-items-center gap-2 flex-grow-1",
+                  style = "min-width: 260px;",
+                  tags$label(class = "form-label mb-0 fw-semibold small text-nowrap", `for` = "cmp_out_dir", i18n$t("cmp_export_lbl")),
+                  div(
+                    class = "cmp-dir-group flex-grow-1",
+                    shinyDirButton("cmp_out_browse", "Browse...", "Select output directory", class = "btn btn-outline-secondary btn-sm"),
+                    textInput("cmp_out_dir", label = NULL, value = "", placeholder = tr("ph_cmp_folder", "id"))
+                  )
+                ),
+                div(
+                  class = "d-flex gap-2 flex-shrink-0",
+                  actionButton("btn_generate_compare", i18n$t("cmp_export_btn"), class = "btn-sm", style = "background-color: #008CBA; color: white; font-weight: 600; white-space: nowrap;"),
+                  shinyjs::hidden(actionButton("btn_open_compare_report", i18n$t("cmp_open_btn"), class = "btn-sm", style = "background-color: #4CAF50; color: white; font-weight: 600; white-space: nowrap;"))
                 )
               ),
-              div(
-                class = "d-flex gap-2 mt-2",
-                actionButton("btn_generate_compare", i18n$t("cmp_gen_btn"), style = "background-color: #008CBA; color: white; font-weight: 600;"),
-                hidden(actionButton("btn_open_compare_report", i18n$t("cmp_open_btn"), style = "background-color: #4CAF50; color: white; font-weight: 600;"))
+              tabsetPanel(
+                id = "cmp_results_tabs",
+                tabPanel(title = i18n$t("cmp_subtab_maps"), value = "cmp_sub_maps", div(class = "pt-3", uiOutput("cmp_maps_ui"))),
+                tabPanel(title = i18n$t("cmp_subtab_charts"), value = "cmp_sub_charts", div(class = "pt-3", uiOutput("cmp_charts_ui"))),
+                tabPanel(title = i18n$t("cmp_subtab_land_tbl"), value = "cmp_sub_land_tbl", div(class = "pt-3", uiOutput("cmp_land_tbl_ui"))),
+                tabPanel(title = i18n$t("cmp_subtab_pu_tbl"), value = "cmp_sub_pu_tbl", div(class = "pt-3", uiOutput("cmp_pu_tbl_ui")))
               )
-            ),
-            div(class = "mt-2", uiOutput("cmp_preflight_banner"))
+            )
           )
         ),
         tabPanel(i18n$t("tab_log"),
@@ -717,6 +762,8 @@ server <- function(input, output, session) {
   cmp_rv <- reactiveValues(
     n_slots = 2L,
     report_path = NULL,
+    validated = NULL,
+    comp_data = NULL,
     preflight_status = NULL,
     preflight_msg = NULL,
     map1_file = NULL,
@@ -918,7 +965,7 @@ server <- function(input, output, session) {
     tags$div(class = cls, cmp_rv$preflight_msg)
   })
 
-  observeEvent(input$btn_generate_compare, {
+  run_compare_preflight_and_load <- function() {
     n <- cmp_rv$n_slots
     specs <- lapply(seq_len(n), function(i) {
       list(
@@ -926,13 +973,6 @@ server <- function(input, output, session) {
         dir   = input[[paste0("cmp_dir_", i)]]
       )
     })
-
-    out_dir <- trimws(as.character(input$cmp_out_dir %||% ""))
-    if (!nzchar(out_dir)) {
-      cmp_rv$preflight_status <- "error"
-      cmp_rv$preflight_msg <- tr("cmp_err_out_dir", current_lang())
-      return()
-    }
 
     eff_t1 <- rv$map1_file %||% cmp_rv$map1_file
     eff_pu <- rv$mapz_file %||% cmp_rv$mapz_file
@@ -1000,16 +1040,123 @@ server <- function(input, output, session) {
     )
     cmp_rv$preflight_status <- val$status
     cmp_rv$preflight_msg <- val$message
+    val
+  }
 
+  # Invalidate cached comparison data whenever any compare input changes
+  observe({
+    lapply(1:4, function(i) {
+      input[[paste0("cmp_label_", i)]]
+      input[[paste0("cmp_dir_", i)]]
+    })
+    input$cmp_add_slot
+    input$cmp_remove_slot
+    input$cmp_map1_file
+    input$cmp_lc_file
+    input$cmp_zone_type
+    input$cmp_mapz_rast_file
+    input$cmp_zone_lookup_file
+    input$cmp_mapz_shp_file
+    isolate({
+      cmp_rv$validated <- NULL
+      cmp_rv$comp_data <- NULL
+      cmp_rv$report_path <- NULL
+      shinyjs::hide("btn_open_compare_report")
+    })
+  })
+
+  observeEvent(input$btn_compare_preview, {
+    val <- run_compare_preflight_and_load()
     if (identical(val$status, "error")) {
       shinyjs::hide("btn_open_compare_report")
+      shinyjs::hide("cmp_results_wrapper")
       showNotification(val$message, type = "error", duration = 8)
       return()
     }
 
-    withProgress(message = tr("cmp_gen_btn", current_lang()), value = 0.4, {
+    withProgress(message = tr("cmp_preview_loading", current_lang()), value = 0.4, {
       tryCatch({
-        rep_path <- generate_sciendo_compare_report(val, output_dir = out_dir, lang = current_lang())
+        cd <- build_comparison_data(val)
+        cmp_rv$validated <- val
+        cmp_rv$comp_data <- cd
+        cmp_rv$report_path <- NULL
+        shinyjs::hide("btn_open_compare_report")
+        shinyjs::show("cmp_results_wrapper")
+        shinyjs::runjs("var d = document.getElementById('cmp-inputs-details'); if (d) d.open = false;")
+        shinyjs::runjs("setTimeout(function(){ if (window.sciendoResizeCompareMaps) window.sciendoResizeCompareMaps(); }, 180);")
+      }, error = function(e) {
+        cmp_rv$preflight_status <- "error"
+        cmp_rv$preflight_msg <- paste("Comparison failed:", e$message)
+        shinyjs::hide("cmp_results_wrapper")
+        showNotification(cmp_rv$preflight_msg, type = "error", duration = 8)
+      })
+    })
+  })
+
+  output$cmp_maps_ui <- renderUI({
+    req(cmp_rv$comp_data)
+    lbls <- get_compare_report_labels(current_lang())
+    build_compare_maps_widget(cmp_rv$comp_data, legend_title = lbls$legend_title)
+  })
+
+  output$cmp_charts_ui <- renderUI({
+    req(cmp_rv$comp_data)
+    build_compare_charts_widget(cmp_rv$comp_data, lang = current_lang())
+  })
+
+  output$cmp_land_tbl_ui <- renderUI({
+    req(cmp_rv$comp_data)
+    cd <- cmp_rv$comp_data
+    lbls <- get_compare_report_labels(current_lang())
+    build_compare_dt_with_year_filter(cd$landscape_df, "land-table-wrap", "land-yr-filter", cd$scenarios, cd$years, lbls, page_len = 12)
+  })
+
+  output$cmp_pu_tbl_ui <- renderUI({
+    req(cmp_rv$comp_data)
+    cd <- cmp_rv$comp_data
+    lbls <- get_compare_report_labels(current_lang())
+    build_compare_pu_tables_widget(cd$pu_df, cd$scenarios, cd$years, lbls)
+  })
+
+  observeEvent(input$cmp_results_tabs, {
+    tab <- input$cmp_results_tabs
+    if (identical(tab, "cmp_sub_maps")) {
+      shinyjs::runjs("setTimeout(function(){ if (window.sciendoResizeCompareMaps) window.sciendoResizeCompareMaps(); }, 80);")
+    } else if (identical(tab, "cmp_sub_charts")) {
+      shinyjs::runjs("setTimeout(function(){ if (window.sciendoResizeCompareCharts) window.sciendoResizeCompareCharts(); }, 80);")
+    } else if (tab %in% c("cmp_sub_land_tbl", "cmp_sub_pu_tbl")) {
+      shinyjs::runjs("setTimeout(function(){ if (window.jQuery) jQuery('#cmp_results_wrapper table.dataTable').each(function(){ try { jQuery(this).DataTable().columns.adjust(); } catch(e){} }); }, 80);")
+    }
+  })
+
+  observeEvent(input$btn_generate_compare, {
+    out_dir <- trimws(as.character(input$cmp_out_dir %||% ""))
+    if (!nzchar(out_dir)) {
+      cmp_rv$preflight_status <- "error"
+      cmp_rv$preflight_msg <- tr("cmp_err_out_dir", current_lang())
+      showNotification(cmp_rv$preflight_msg, type = "error", duration = 6)
+      return()
+    }
+
+    val <- cmp_rv$validated
+    if (is.null(val) || identical(val$status, "error")) {
+      val <- run_compare_preflight_and_load()
+      if (identical(val$status, "error")) {
+        shinyjs::hide("btn_open_compare_report")
+        showNotification(val$message, type = "error", duration = 8)
+        return()
+      }
+      cmp_rv$validated <- val
+    }
+
+    withProgress(message = tr("cmp_export_btn", current_lang()), value = 0.4, {
+      tryCatch({
+        rep_path <- generate_sciendo_compare_report(
+          cmp_rv$validated,
+          output_dir = out_dir,
+          lang = current_lang(),
+          comp_data = cmp_rv$comp_data
+        )
         cmp_rv$report_path <- rep_path
         shinyjs::show("btn_open_compare_report")
         showNotification(tr("cmp_msg_success", current_lang()), type = "message")
@@ -1022,9 +1169,24 @@ server <- function(input, output, session) {
   })
 
   observeEvent(input$btn_open_compare_report, {
-    req(cmp_rv$report_path)
-    if (file.exists(cmp_rv$report_path)) {
-      browseURL(cmp_rv$report_path)
+    report_path <- cmp_rv$report_path
+    out_dir <- trimws(as.character(input$cmp_out_dir %||% ""))
+    if ((is.null(report_path) || !nzchar(report_path) || !file.exists(report_path)) && nzchar(out_dir) && dir.exists(out_dir)) {
+      cands <- list.files(out_dir, pattern = "^sciendo_compare_report_.*\\.html$", full.names = TRUE)
+      if (length(cands) > 0L) {
+        report_path <- cands[which.max(file.info(cands)$mtime)]
+      }
+    }
+    if (!is.null(report_path) && nzchar(report_path) && file.exists(report_path)) {
+      norm_path <- normalizePath(report_path, winslash = if (.Platform$OS.type == "windows") "\\" else "/", mustWork = FALSE)
+      showNotification(if (identical(current_lang(), "en")) "Opening comparison report..." else "Membuka laporan perbandingan...", type = "message")
+      if (.Platform$OS.type == "windows") {
+        shell.exec(norm_path)
+      } else {
+        utils::browseURL(norm_path)
+      }
+    } else {
+      showNotification(if (identical(current_lang(), "en")) "Comparison report file not found." else "File laporan perbandingan tidak ditemukan.", type = "error")
     }
   })
   
