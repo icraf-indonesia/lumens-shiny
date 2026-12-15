@@ -186,7 +186,7 @@ ui <- fluidPage(
         conditionalPanel(
           condition = "input.new_lc_area == true",
           fileInput(
-            "landuse_table_file",
+            "landuse_table_file_rds",
             label = label_with_help("Tabel Luas Tutupan Lahan (ha)", "landuse_table_file_rds"),
             accept = c(".xlsx", ".xls"),
             placeholder = "Unggah berkas tabel (.xlsx)"
@@ -202,7 +202,7 @@ ui <- fluidPage(
         # Input IO Excel
         fileInput(
           "io_file",
-          label = label_with_help("Tabel Input/Output", "io_file"),
+          label = label_with_help("Tabel Input/Output (periksa faktor pengali)", "io_file"),
           accept = c(".xlsx", ".xls"),
           placeholder = "Unggah berkas tabel (.xlsx)"
         ),
@@ -315,7 +315,7 @@ server <- function(input, output, session) {
   observeEvent(input$new_lc_area, { rv$new_lc_area <- isTRUE(input$new_lc_area) })
 
   uploaded_landuse_metadata <- reactive({
-    file <- input$landuse_table_file
+    file <- if (isTRUE(input$load_rds)) input$landuse_table_file_rds else input$landuse_table_file
     if (is.null(file)) return(NULL)
     read_landuse_metadata(file$datapath)
   })
@@ -353,6 +353,7 @@ server <- function(input, output, session) {
       data_source <- "Excel"
     }
 
+    profile <- monetary_profile(profile, if (rv$load_rds) NULL else profil_io)
     landuse <- profile$landuse
     if (!rv$load_rds || rv$new_lc_area) {
       landuse <- tryCatch(uploaded_landuse_metadata(), error = function(e) NULL)
@@ -363,6 +364,8 @@ server <- function(input, output, session) {
         paste0("Wilayah: ", profile$area_name),
         paste0("Tahun IO: ", profile$year),
         paste0("Mata uang: ", profile$currency),
+        paste0("Faktor pengali: ", format(profile$currency_multiplier, scientific = FALSE)),
+        if (profile$scale_assumed) scale_warning,
         paste0("Sumber IO: ", profile$io_source %||% "-"),
         paste0("Tahun luas tutupan lahan: ", landuse$year %||% "Belum tercatat"),
         paste0("Sumber luas tutupan lahan: ", landuse$source %||% "Belum tercatat"),
@@ -385,7 +388,7 @@ server <- function(input, output, session) {
       if (is.null(input$preprocessing_rds_file)) {
         missing_inputs <- c(missing_inputs, "Preprocessing RDS")
       }
-      if (rv$new_lc_area && is.null(input$landuse_table_file)) {
+      if (rv$new_lc_area && is.null(input$landuse_table_file_rds)) {
         missing_inputs <- c(missing_inputs, "Tabel Luas Tutupan Lahan (ha)")
       }
     }
@@ -448,7 +451,7 @@ server <- function(input, output, session) {
                          input_preprocessing$metadata$timestamp))
           
           if (new_lc_area) {
-            landuse_table_file_path <- input$landuse_table_file$datapath
+            landuse_table_file_path <- input$landuse_table_file_rds$datapath
             luas_area <- read_input_file(landuse_table_file_path, skip = 2, header = TRUE)
           }
         }
@@ -490,9 +493,16 @@ server <- function(input, output, session) {
           
           # --- Prepare labour ---
           labour <- tenaga_kerja$`Tenaga Kerja (Jiwa)`
-          labour <- labour[!is.na(labour)]
+          if (length(labour) < n_sector_excel || any(!is.na(labour[-seq_len(n_sector_excel)]))) {
+            stop("Periksa jumlah baris tenaga kerja.")
+          }
+          labour <- labour[seq_len(n_sector_excel)]
           
           # --- Prepare land proportion ---
+          check_land_order(proposi_lahan[, 1], sector$Nama_Sektor,
+                           "sektor di 4. Proposi Lahan dan 1. Sektor Ekonomi")
+          check_land_order(colnames(proposi_lahan)[-1], luas_area[[2]],
+                           "tutupan lahan di 4. Proposi Lahan dan tabel luas")
           land_proportion <- proposi_lahan[, -1, drop = FALSE]
           storage.mode(land_proportion) <- "numeric"
           if (anyNA(land_proportion)) {
@@ -548,6 +558,9 @@ server <- function(input, output, session) {
           if (new_lc_area) {
             landuse_table <- luas_area
             colnames(landuse_table)[1:3] <- c("ID", "LC", "area")
+            previous <- input_preprocessing$landuse_table
+            check_land_order(landuse_table$LC, previous$LC, "nama tutupan lahan dan RDS")
+            check_land_order(landuse_table$ID, previous$ID, "kode tutupan lahan dan RDS")
             input_preprocessing$landuse_table <- landuse_table
           }
           
@@ -570,9 +583,13 @@ server <- function(input, output, session) {
           code_registry              <- input_preprocessing$io$code_registry
         }
 
+        check_land_order(landuse_table$ID, label = "kode tutupan lahan")
         if (!load_rds || new_lc_area) {
           profile$landuse <- uploaded_landuse_metadata()
         }
+        profile <- monetary_profile(profile, if (load_rds) NULL else profil_io)
+        if (profile$scale_assumed) showNotification(scale_warning, type = "warning", duration = 15)
+        input_unit <- monetary_unit(profile$currency, profile$currency_multiplier)
         year_warning <- landuse_year_warning(profile$year, profile$landuse$year)
         if (!is.null(year_warning)) {
           showNotification(year_warning, type = "warning", duration = 10)
@@ -623,9 +640,9 @@ server <- function(input, output, session) {
           landuse_table = landuse_table,
           growth_rate = growth_rate,
           sector_units = "Unitless",
-          ic_units = profile$currency,
-          fd_units = profile$currency,
-          av_units = profile$currency,
+          ic_units = input_unit,
+          fd_units = input_unit,
+          av_units = input_unit,
           labour_units = "Jiwa",
           lp_units = "Unitless",
           lu_units = "Hektar",
@@ -680,7 +697,7 @@ server <- function(input, output, session) {
         )
         
         leontief_result <- compute_leontief(intermediate_consumption.m, added_value.m)
-        linkage_result  <- compute_linkage(intermediate_consumption.m, added_value.m)
+        linkage_result  <- compute_linkage(intermediate_consumption.m, added_value.m, final_demand.m)
         linkages_table  <- create_linkages_table(sector, linkage_result)
         linkages_table  <- classify_quadrant(linkages_table)
         
@@ -694,22 +711,24 @@ server <- function(input, output, session) {
           leontief_result$Leontief
         )
         
-        OM <- calc_output_multiplier(leontief_result$Leontief, sector)
+        active <- !is.na(linkage_result$ITBL)
+        validate_multiplier_inputs(sector, labour, gdp_baseline$OUTPUT, added_value.m, active)
+        OM <- calc_output_multiplier(leontief_result$Leontief, sector, active = active)
         IM <- calc_income_multiplier(
           leontief_result$Leontief,
-          gdp_baseline$Total_OUTPUT,
-          added_value.m, sector
+          gdp_baseline$OUTPUT,
+          added_value.m, sector, active = active
         )
         LM <- calc_labour_multiplier(
           leontief_result$Leontief,
           labour,
-          gdp_baseline$Total_OUTPUT, sector
+          gdp_baseline$OUTPUT, sector, active = active
         )
         SUBM <- calc_sub_multiplier(
           leontief_result$Leontief,
           gdp_baseline$OUTPUT,
           added_value.m,
-          intermediate_consumption.m, sector
+          intermediate_consumption.m, sector, active = active
         )
         multiplier_table <- combine_multipliers(OM, IM, LM, SUBM)
         
@@ -806,8 +825,10 @@ server <- function(input, output, session) {
             multiplier  = multiplier_table,
             balance     = balance_result,
             linkages    = linkages_table,
-            gdp         = gdp_baseline,
+            gdp         = land_report(gdp_baseline, sector, active),
             unit        = profile$currency,
+            currency_multiplier = profile$currency_multiplier,
+            scale_assumed = profile$scale_assumed,
             location    = profile$area_name,
             io_period   = profile$year,
             io_source   = profile$io_source,
