@@ -578,6 +578,21 @@ load_projection_baseline <- function(path, projection_area_file_bau) {
   area_matrix_bau <- create_area_matrix(projection_long_bau)
   if (!is.null(lookup)) area_matrix_bau <- area_matrix_bau[as.character(lookup$ID), , drop = FALSE]
   
+  # Pastikan P_default memiliki nama baris (sektor) dan kolom (tutupan lahan)
+  # agar pencocokan sheet 'land_proportion' selalu berbasis nama, bukan posisi.
+  if (is.null(rownames(P_default)) && nrow(P_default) == nrow(gdp_baseline)) {
+    rownames(P_default) <- as.character(gdp_baseline$SECTOR)
+  }
+  lc_labels <- if (!is.null(lookup) && "LC" %in% names(lookup)) {
+    as.character(lookup$LC)
+  } else {
+    as.character(projection_area_bau$LC)
+  }
+  if ((is.null(colnames(P_default)) || all(grepl("^V\\d+$", colnames(P_default)))) &&
+      ncol(P_default) == length(lc_labels)) {
+    colnames(P_default) <- lc_labels
+  }
+  
   # =====================================================
   # RETURN
   # =====================================================
@@ -642,33 +657,106 @@ load_scenario_inputs <- function(sc_input, P_default, profile = NULL) {
         sheet  = "land_proportion"
       )
       
-      # Kolom LC = semua kolom selain ID dan Sektor
-      lc_cols <- setdiff(colnames(land_prop_sc), c("ID", "Sektor"))
+      norm_key <- function(x) tolower(trimws(as.character(x)))
+      lp_cols_norm <- norm_key(colnames(land_prop_sc))
+      sec_col_idx <- which(lp_cols_norm %in% norm_key(c(
+        "Sektor", "SECTOR", "Nama Sektor", "Nama_Sektor", "NAMA SEKTOR EKONOMI"
+      )))
+      if (length(sec_col_idx) == 0) {
+        stop("Sheet 'land_proportion': kolom nama sektor ('Sektor') tidak ditemukan. Gunakan template Asumsi 1 agar baris sektor dapat dicocokkan dengan tepat.")
+      }
+      sec_col_name <- colnames(land_prop_sc)[sec_col_idx[1]]
+      
+      # Kolom LC = semua kolom selain kolom ID/NO dan kolom Sektor
+      id_cols_mask <- lp_cols_norm %in% norm_key(c("ID", "NO", "Sector_Code", "Kode_Sektor"))
+      lc_cols <- colnames(land_prop_sc)[!id_cols_mask & seq_along(colnames(land_prop_sc)) != sec_col_idx[1]]
       
       if (length(lc_cols) == 0) {
         stop("Tidak ditemukan kolom tutupan lahan pada sheet 'land_proportion'.")
       }
       
-      # Keluarkan kolom ID & Sektor → matriks numerik
-      P_sc <- as.matrix(land_prop_sc[, lc_cols])
-      storage.mode(P_sc) <- "numeric"
+      # Validasi & pencocokan baris (Sektor) terhadap rownames(P_default)
+      if (is.null(rownames(P_default)) || is.null(colnames(P_default))) {
+        stop("Sheet 'land_proportion': matriks P_default baseline tidak memiliki nama sektor atau tutupan lahan untuk pencocokan.")
+      }
+      raw_sec <- land_prop_sc[[sec_col_name]]
+      missing_sec <- is.na(raw_sec) | !nzchar(trimws(as.character(raw_sec)))
+      if (any(missing_sec)) {
+        stop(sprintf(
+          "Sheet 'land_proportion': ditemukan %d baris dengan nama sektor kosong pada kolom '%s'.",
+          sum(missing_sec), sec_col_name
+        ))
+      }
+      sc_row_keys   <- norm_key(raw_sec)
+      base_row_keys <- norm_key(rownames(P_default))
       
-      # Set nama baris = Sektor, kolom = nama tutupan lahan
-      if ("Sektor" %in% colnames(land_prop_sc)) {
-        rownames(P_sc) <- as.character(land_prop_sc$Sektor)
+      if (any(duplicated(sc_row_keys))) {
+        dup_sec <- unique(as.character(raw_sec)[duplicated(sc_row_keys)])
+        stop(sprintf(
+          "Sheet 'land_proportion': ditemukan nama sektor duplikat (%s). Pastikan setiap sektor hanya muncul satu kali.",
+          paste(dup_sec, collapse = ", ")
+        ))
+      }
+      if (any(duplicated(base_row_keys))) {
+        stop("Sheet 'land_proportion': nama sektor baseline pada P_default mengandung duplikat sehingga pencocokan ambigu.")
       }
       
-      # Validasi dimensi
-      if (ncol(P_sc) != ncol(P_default)) {
-        stop("Jumlah kolom tutupan lahan pada skenario (", ncol(P_sc),
-             ") tidak sesuai dengan baseline (", ncol(P_default), ").")
+      unknown_sec <- as.character(raw_sec)[!(sc_row_keys %in% base_row_keys)]
+      if (length(unknown_sec) > 0) {
+        stop(sprintf(
+          "Sheet 'land_proportion': sektor berikut tidak ditemukan di data baseline (%s). Periksa ejaan nama sektor agar sesuai dengan template.",
+          paste(unique(unknown_sec), collapse = ", ")
+        ))
       }
-      if (nrow(P_sc) != nrow(P_default)) {
-        stop("Jumlah baris sektor pada skenario (", nrow(P_sc),
-             ") tidak sesuai dengan baseline (", nrow(P_default), ").")
+      missing_base_sec <- rownames(P_default)[!(base_row_keys %in% sc_row_keys)]
+      if (length(missing_base_sec) > 0) {
+        stop(sprintf(
+          "Sheet 'land_proportion': sektor baseline berikut belum tersedia (%s).",
+          paste(missing_base_sec, collapse = ", ")
+        ))
       }
       
-      # Samakan nama dengan P_default
+      # Validasi & pencocokan kolom (Tutupan Lahan) terhadap colnames(P_default)
+      missing_lc <- is.na(lc_cols) | !nzchar(trimws(lc_cols))
+      if (any(missing_lc)) {
+        stop("Sheet 'land_proportion': ditemukan nama kolom tutupan lahan yang kosong.")
+      }
+      sc_col_keys   <- norm_key(lc_cols)
+      base_col_keys <- norm_key(colnames(P_default))
+      
+      if (any(duplicated(sc_col_keys))) {
+        dup_lc <- unique(lc_cols[duplicated(sc_col_keys)])
+        stop(sprintf(
+          "Sheet 'land_proportion': ditemukan kolom tutupan lahan duplikat (%s). Pastikan setiap kelas tutupan lahan hanya muncul satu kali.",
+          paste(dup_lc, collapse = ", ")
+        ))
+      }
+      if (any(duplicated(base_col_keys))) {
+        stop("Sheet 'land_proportion': nama tutupan lahan baseline pada P_default mengandung duplikat sehingga pencocokan ambigu.")
+      }
+      
+      unknown_lc <- lc_cols[!(sc_col_keys %in% base_col_keys)]
+      if (length(unknown_lc) > 0) {
+        stop(sprintf(
+          "Sheet 'land_proportion': kolom tutupan lahan berikut tidak ditemukan di data baseline (%s).",
+          paste(unique(unknown_lc), collapse = ", ")
+        ))
+      }
+      missing_base_lc <- colnames(P_default)[!(base_col_keys %in% sc_col_keys)]
+      if (length(missing_base_lc) > 0) {
+        stop(sprintf(
+          "Sheet 'land_proportion': kelas tutupan lahan baseline berikut belum tersedia (%s).",
+          paste(missing_base_lc, collapse = ", ")
+        ))
+      }
+      
+      # Susun matriks numerik dan sejajarkan urutan baris & kolom ke P_default
+      P_raw <- as.matrix(land_prop_sc[, lc_cols, drop = FALSE])
+      storage.mode(P_raw) <- "numeric"
+      
+      row_idx <- match(base_row_keys, sc_row_keys)
+      col_idx <- match(base_col_keys, sc_col_keys)
+      P_sc <- P_raw[row_idx, col_idx, drop = FALSE]
       rownames(P_sc) <- rownames(P_default)
       colnames(P_sc) <- colnames(P_default)
       
@@ -1207,6 +1295,113 @@ labour_diagnostic <- function(data) {
 #'   ITFL_AFTER, DELTA_ITFL. Without Assumption 3, BEFORE values equal AFTER values.
 #'
 #' @export
+align_lpc_scenario <- function(lpc_scenario, lpc_col, gdp_baseline, idx_valid) {
+  norm_key <- function(x) tolower(trimws(as.character(x)))
+  
+  lpc_vals <- as.numeric(lpc_col)
+  base_sectors <- as.character(unlist(gdp_baseline$SECTOR))
+  base_keys    <- norm_key(base_sectors)
+  valid_keys   <- base_keys[idx_valid]
+  
+  sc_cols_norm <- norm_key(colnames(lpc_scenario))
+  name_candidates <- norm_key(c(
+    "NAMA SEKTOR EKONOMI", "Sektor", "SECTOR", "Nama_Sektor", "Nama Sektor"
+  ))
+  code_candidates <- norm_key(c(
+    "NO", "ID", "Sector_Code", "Kode_Sektor"
+  ))
+  
+  name_col_idx <- which(sc_cols_norm %in% name_candidates)
+  code_col_idx <- which(sc_cols_norm %in% code_candidates)
+  
+  if (length(name_col_idx) > 0) {
+    name_col <- colnames(lpc_scenario)[name_col_idx[1]]
+    raw_names <- lpc_scenario[[name_col]]
+    missing_nm <- is.na(raw_names) | !nzchar(trimws(as.character(raw_names)))
+    if (any(missing_nm)) {
+      stop(sprintf(
+        "Asumsi 2 (LPC): ditemukan %d baris dengan nama sektor kosong pada kolom '%s'. Lengkapi semua nama sektor agar sesuai dengan data baseline.",
+        sum(missing_nm), name_col
+      ))
+    }
+    
+    sc_keys <- norm_key(raw_names)
+    if (any(duplicated(sc_keys))) {
+      dup_nm <- unique(as.character(raw_names)[duplicated(sc_keys)])
+      stop(sprintf(
+        "Asumsi 2 (LPC): ditemukan nama sektor duplikat pada kolom '%s' (%s). Pastikan setiap sektor hanya tercantum satu kali.",
+        name_col, paste(dup_nm, collapse = ", ")
+      ))
+    }
+    if (any(duplicated(base_keys))) {
+      stop("Asumsi 2 (LPC): daftar sektor pada data baseline mengandung nama duplikat sehingga pencocokan sektor ambigu.")
+    }
+    
+    unknown_nm <- as.character(raw_names)[!(sc_keys %in% base_keys)]
+    if (length(unknown_nm) > 0) {
+      stop(sprintf(
+        "Asumsi 2 (LPC): nama sektor berikut pada kolom '%s' tidak ditemukan di data baseline (%s). Pastikan nama sektor sesuai dengan template Asumsi 2.",
+        name_col, paste(unique(unknown_nm), collapse = ", ")
+      ))
+    }
+    
+    missing_valid <- base_sectors[idx_valid][!(valid_keys %in% sc_keys)]
+    if (length(missing_valid) > 0) {
+      stop(sprintf(
+        "Asumsi 2 (LPC): sektor aktif baseline berikut belum tersedia pada file Asumsi 2 (%s).",
+        paste(missing_valid, collapse = ", ")
+      ))
+    }
+    
+    match_idx <- match(valid_keys, sc_keys)
+    return(lpc_vals[match_idx])
+  }
+  
+  if (length(code_col_idx) > 0) {
+    code_col <- colnames(lpc_scenario)[code_col_idx[1]]
+    raw_codes <- lpc_scenario[[code_col]]
+    num_codes <- suppressWarnings(as.numeric(raw_codes))
+    invalid_code <- is.na(num_codes) | !is.finite(num_codes) | (num_codes != floor(num_codes))
+    if (any(invalid_code)) {
+      stop(sprintf(
+        "Asumsi 2 (LPC): ditemukan %d kode sektor kosong atau bukan bilangan bulat pada kolom '%s'.",
+        sum(invalid_code), code_col
+      ))
+    }
+    
+    int_codes <- as.integer(num_codes)
+    if (any(duplicated(int_codes))) {
+      dup_codes <- unique(int_codes[duplicated(int_codes)])
+      stop(sprintf(
+        "Asumsi 2 (LPC): ditemukan kode sektor duplikat pada kolom '%s' (%s).",
+        code_col, paste(dup_codes, collapse = ", ")
+      ))
+    }
+    
+    valid_range <- seq_len(nrow(gdp_baseline))
+    unknown_codes <- int_codes[!(int_codes %in% valid_range)]
+    if (length(unknown_codes) > 0) {
+      stop(sprintf(
+        "Asumsi 2 (LPC): kode sektor berikut pada kolom '%s' di luar rentang baseline 1..%d (%s).",
+        code_col, nrow(gdp_baseline), paste(unique(unknown_codes), collapse = ", ")
+      ))
+    }
+    
+    missing_codes <- idx_valid[!(idx_valid %in% int_codes)]
+    if (length(missing_codes) > 0) {
+      stop(sprintf(
+        "Asumsi 2 (LPC): kode sektor aktif baseline berikut belum tersedia pada file Asumsi 2 (%s).",
+        paste(missing_codes, collapse = ", ")
+      ))
+    }
+    
+    match_idx <- match(idx_valid, int_codes)
+    return(lpc_vals[match_idx])
+  }
+  
+  stop("Asumsi 2 (LPC): tidak ditemukan kolom identitas sektor (seperti 'NAMA SEKTOR EKONOMI', 'Sektor', 'SECTOR', 'NO', atau 'ID'). Gunakan template Asumsi 2 agar urutan sektor dapat dicocokkan dengan tepat.")
+}
+
 run_projection_scenario_bau <- function(
     # --- Required baseline ---
   gdp_baseline,
@@ -1470,20 +1665,7 @@ run_projection_scenario_bau <- function(
       use_a2 <- FALSE
       active_assumptions <- setdiff(active_assumptions, "A2")
     } else {
-      lpc_new <- as.numeric(lpc_col)
-      
-      # --- Handle length mismatches ---
-      if (length(lpc_new) == nrow(gdp_baseline)) {
-        lpc_new <- lpc_new[idx_valid]
-      } else if (length(lpc_new) == n) {
-        # already matching, ok
-      } else {
-        warning(sprintf(
-          "Scenario LPC vector length (%d) != number of baseline sectors (%d) or valid sectors (%d).",
-          length(lpc_new), nrow(gdp_baseline), n
-        ))
-        use_a2 <- FALSE
-      }
+      lpc_new <- align_lpc_scenario(lpc_scenario, lpc_col, gdp_baseline, idx_valid)
       
       if (use_a2) {
         lpc_new[is.na(lpc_new)] <- 0
@@ -1980,20 +2162,7 @@ run_projection_scenario <- function(
       use_a2 <- FALSE
       active_assumptions <- setdiff(active_assumptions, "A2")
     } else {
-      lpc_new <- as.numeric(lpc_col)
-      
-      # --- Handle length mismatches ---
-      if (length(lpc_new) == nrow(gdp_baseline)) {
-        lpc_new <- lpc_new[idx_valid]
-      } else if (length(lpc_new) == n) {
-        # already matching, ok
-      } else {
-        warning(sprintf(
-          "Scenario LPC vector length (%d) != number of baseline sectors (%d) or valid sectors (%d).",
-          length(lpc_new), nrow(gdp_baseline), n
-        ))
-        use_a2 <- FALSE
-      }
+      lpc_new <- align_lpc_scenario(lpc_scenario, lpc_col, gdp_baseline, idx_valid)
       
       if (use_a2) {
         lpc_new[is.na(lpc_new)] <- 0

@@ -529,6 +529,7 @@ ui <- fluidPage(
         tabPanel(
           "Scenario Summary",
           br(),
+          uiOutput("stale_results_banner"),
           div(tags$b("Nama skenario: "), textOutput("scenario_name_text", inline = TRUE)),
           h5("Komponen skenario", style = "margin-top: 14px;"),
           tableOutput("scenario_summary"),
@@ -592,6 +593,37 @@ server <- function(input, output, session) {
   observeEvent(input$a1_land_file,   { a1_file(input$a1_land_file) })
   observeEvent(input$a2_lpc_file,    { a2_file(input$a2_lpc_file) })
   observeEvent(input$a3_io_changes_file, { a3_file(input$a3_io_changes_file) })
+  
+  # Effective scenario helpers: nonaktifkan A1/A2/A3 jika has_scenario != "Ya"
+  scenario_enabled <- reactive({
+    identical(input$has_scenario, "Ya")
+  })
+  eff_a1 <- reactive({ if (scenario_enabled()) a1_file() else NULL })
+  eff_a2 <- reactive({ if (scenario_enabled()) a2_file() else NULL })
+  eff_a3 <- reactive({ if (scenario_enabled()) a3_file() else NULL })
+  
+  # Run-signature ringan untuk mendeteksi hasil usang (stale results)
+  file_sig <- function(f) {
+    if (is.null(f)) return("")
+    paste(f$name %||% "", f$size %||% "", f$datapath %||% "", sep = "|")
+  }
+  current_run_signature <- reactive({
+    list(
+      load_rds      = isTRUE(input$load_rds),
+      baseline_file = if (isTRUE(input$load_rds)) file_sig(input$descriptive_rds_file) else file_sig(input$io_output_file),
+      bau_file      = file_sig(input$projection_area_file),
+      pop_file      = file_sig(input$population_file),
+      has_scenario  = input$has_scenario %||% "Tidak",
+      scenario_name = if (scenario_enabled()) trimws(input$scenario_name %||% "") else "",
+      a1_file       = file_sig(eff_a1()),
+      a2_file       = file_sig(eff_a2()),
+      a3_file       = file_sig(eff_a3()),
+      initial_year  = initial_year_val(),
+      end_year      = end_year_val(),
+      time_step     = time_step_val()
+    )
+  })
+  last_run_signature <- reactiveVal(NULL)
   
   # Handler tombol Reset A1
   observeEvent(input$reset_a1, {
@@ -753,6 +785,9 @@ server <- function(input, output, session) {
   })
   
   scen_label <- reactive({
+    if (!scenario_enabled()) {
+      return("BAU")
+    }
     nm <- trimws(input$scenario_name %||% "")
     
     # Jika tidak ada asumsi A1/A2/A3 aktif → paksa BAU
@@ -765,16 +800,33 @@ server <- function(input, output, session) {
     nm
   })
   
+  output$stale_results_banner <- renderUI({
+    last_sig <- last_run_signature()
+    if (is.null(last_sig)) return(NULL)
+    if (identical(last_sig, current_run_signature())) return(NULL)
+    div(
+      class = "alert alert-warning",
+      style = "margin-bottom: 12px; padding: 10px 14px; border-left: 4px solid #f0ad4e;",
+      tags$b("Perhatian: "),
+      "Data masukan atau nama skenario telah berubah. Klik Run Analysis untuk memperbarui hasil."
+    )
+  })
+  
   output$scenario_name_text <- renderText({
-    nm <- trimws(input$scenario_name)
+    res <- tryCatch(hasil_proyeksi(), error = function(e) NULL)
+    if (!is.null(res) && !is.null(res$scen_label)) {
+      return(res$scen_label)
+    }
+    if (!scenario_enabled()) return("BAU")
+    nm <- trimws(input$scenario_name %||% "")
     if (nzchar(nm)) nm else "belum diisi"
   })
   
   n_assumptions <- reactive({
     sum(
-      !is.null(a1_file()),
-      !is.null(a2_file()),
-      !is.null(a3_file())
+      !is.null(eff_a1()),
+      !is.null(eff_a2()),
+      !is.null(eff_a3())
     )
   })
   
@@ -1584,11 +1636,11 @@ server <- function(input, output, session) {
     
     # --- Args Asumsi 1 ---
     args_a1 <- list()
-    if (!is.null(a1_file())) {
+    if (!is.null(eff_a1())) {
       sc_a1 <- load_scenario_inputs(
         list(
-          luc_projection    = a1_file()$datapath,
-          land_distribution = a1_file()$datapath
+          luc_projection    = eff_a1()$datapath,
+          land_distribution = eff_a1()$datapath
         ),
         P_default = baseline$P_default
       )
@@ -1598,9 +1650,9 @@ server <- function(input, output, session) {
     
     # --- Args Asumsi 2 ---
     args_a2 <- list()
-    if (!is.null(a2_file())) {
+    if (!is.null(eff_a2())) {
       sc_a2 <- load_scenario_inputs(
-        list(lpc = a2_file()$datapath), profile = baseline$profile,
+        list(lpc = eff_a2()$datapath), profile = baseline$profile,
         P_default = baseline$P_default
       )
       args_a2$lpc_scenario    <- sc_a2$lpc_scenario
@@ -1609,9 +1661,9 @@ server <- function(input, output, session) {
     
     # --- Args Asumsi 3 ---
     args_a3 <- list()
-    if (!is.null(a3_file())) {
+    if (!is.null(eff_a3())) {
       sc_a3 <- load_scenario_inputs(
-        list(io_changes = a3_file()$datapath),
+        list(io_changes = eff_a3()$datapath),
         P_default = baseline$P_default
       )
       args_a3$io_changes <- sc_a3$io_changes
@@ -1665,6 +1717,8 @@ server <- function(input, output, session) {
     cat("==============================\n")
     
     if (is.null(hasil)) return(NULL)
+    
+    last_run_signature(isolate(current_run_signature()))
     
     list(
       scenario   = hasil,
@@ -1809,6 +1863,8 @@ server <- function(input, output, session) {
     cat("=========================\n")
     
     if (is.null(hasil)) return(NULL)
+    
+    last_run_signature(isolate(current_run_signature()))
     
     list(
       scenario   = hasil,
@@ -2047,7 +2103,7 @@ server <- function(input, output, session) {
       problems <- c(problems, "Nama skenario belum diisi.")
     }
     
-    if (!is.null(a1_file()) && length(a1_sheets()) == 0) {
+    if (!is.null(eff_a1()) && length(a1_sheets()) == 0) {
       problems <- c(problems, "File Asumsi 1 tidak dapat dibaca atau tidak memiliki sheet.")
     }
     
@@ -2119,7 +2175,8 @@ server <- function(input, output, session) {
       # --- Render HTML report ---
       incProgress(0.3, detail = "Rendering HTML report")
       
-      scenario_slug <- gsub("[^A-Za-z0-9_-]+", "_", trimws(input$scenario_name %||% ""))
+      run_scen_label <- if (!is.null(result$res$scen_label)) result$res$scen_label else "BAU"
+      scenario_slug <- gsub("[^A-Za-z0-9_-]+", "_", trimws(run_scen_label))
       scenario_slug <- gsub("^_+|_+$", "", scenario_slug)
       if (!nzchar(scenario_slug)) scenario_slug <- "BAU"
       
@@ -2145,9 +2202,9 @@ server <- function(input, output, session) {
       }
       
       file_bau_path <- if (!is.null(input$projection_area_file)) input$projection_area_file$datapath else NULL
-      file_a1_path  <- if (!is.null(a1_file())) a1_file()$datapath else NULL
-      file_a2_path  <- if (!is.null(a2_file())) a2_file()$datapath else NULL
-      file_a3_path  <- if (!is.null(a3_file())) a3_file()$datapath else NULL
+      file_a1_path  <- if (!is.null(eff_a1())) eff_a1()$datapath else NULL
+      file_a2_path  <- if (!is.null(eff_a2())) eff_a2()$datapath else NULL
+      file_a3_path  <- if (!is.null(eff_a3())) eff_a3()$datapath else NULL
       
       profile_info <- baseline_data()$profile
       
@@ -2201,7 +2258,7 @@ server <- function(input, output, session) {
           params = list(
             start_time         = format(start_time, "%Y-%m-%d %H:%M:%S"),
             end_time           = format(Sys.time(), "%Y-%m-%d %H:%M:%S"),
-            scenario_name      = scen_label(),
+            scenario_name      = run_scen_label,
             assumption_active  = active,
             initial_year       = initial_year_val(),
             end_year           = end_year_val(),
@@ -2233,9 +2290,9 @@ server <- function(input, output, session) {
               if (!is.null(input$io_output_file)) input$io_output_file$name else NULL
             },
             file_bau_name      = if (!is.null(input$projection_area_file)) input$projection_area_file$name else NULL,
-            file_a1_name       = if (!is.null(a1_file())) a1_file()$name else NULL,
-            file_a2_name       = if (!is.null(a2_file())) a2_file()$name else NULL,
-            file_a3_name       = if (!is.null(a3_file())) a3_file()$name else NULL
+            file_a1_name       = if (!is.null(eff_a1())) eff_a1()$name else NULL,
+            file_a2_name       = if (!is.null(eff_a2())) eff_a2()$name else NULL,
+            file_a3_name       = if (!is.null(eff_a3())) eff_a3()$name else NULL
           ),
           envir = new.env(parent = globalenv()),
           quiet = TRUE
@@ -2247,13 +2304,13 @@ server <- function(input, output, session) {
         Sys.sleep(1.5)
         
         # Notifikasi & Visual Alert HIJAU (BERHASIL)
-        successMsg <- paste0("Skenario: ", scen_label(), " | Asumsi: ", paste(active, collapse = " + "))
+        successMsg <- paste0("Skenario: ", run_scen_label, " | Asumsi: ", paste(active, collapse = " + "))
         status_type("message")
         status_msg(successMsg)
         
         status_text(paste0(
           "Proyeksi selesai.\n",
-          "Skenario   : ", scen_label(), "\n",
+          "Skenario   : ", run_scen_label, "\n",
           "Asumsi     : ", paste(active, collapse = " + "), "\n",
           "Periode    : ", paste(periods(), collapse = ", "), "\n",
           "Sektor     : ", length(result$res$baseline_meta$sector_names), "\n",
@@ -2290,7 +2347,10 @@ server <- function(input, output, session) {
   # ---- Download hasil proyeksi (.xlsx) ----
   output$download_results <- downloadHandler(
     filename = function() {
-      nm <- gsub("[^A-Za-z0-9_-]+", "_", trimws(input$scenario_name))
+      res <- tryCatch(hasil_proyeksi(), error = function(e) NULL)
+      raw_nm <- if (!is.null(res) && !is.null(res$scen_label)) res$scen_label else "Skenario"
+      nm <- gsub("[^A-Za-z0-9_-]+", "_", trimws(raw_nm))
+      nm <- gsub("^_+|_+$", "", nm)
       if (!nzchar(nm)) nm <- "Skenario"
       paste0("Hasil_Proyeksi_", nm, "_", format(Sys.Date(), "%Y%m%d"), ".xlsx")
     },
@@ -2337,7 +2397,7 @@ server <- function(input, output, session) {
       meta <- data.frame(
         Parameter = c("Nama Skenario", "Asumsi Aktif", "Tahun Awal", "Tahun Akhir",
                       "Interval", "Jumlah Sektor", "Tanggal Proses"),
-        Nilai = c(scen_label(),
+        Nilai = c(hasil_proyeksi()$scen_label %||% "BAU",
                   paste(hasil_proyeksi()$active, collapse = " + "),
                   initial_year_val(), end_year_val(), time_step_val(),
                   length(hasil_proyeksi()$baseline_meta$sector_names),
